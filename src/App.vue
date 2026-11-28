@@ -122,6 +122,7 @@ import {
   skipPlan,
   END_CHECK_INTERVAL_MS,
   REPEAT_LABELS,
+  START_RESUME_DELAY_MS,
   savePlayMode,
   saveTimeModel,
   toDisplayPosition,
@@ -1403,6 +1404,12 @@ const startWatchdog = createStartWatchdog();
 // ウォッチドッグを武装したときの読み込み世代 (episodeLoadSeq)。
 // 別の読み込みへ移った後、古い武装のチェックが動かないように。
 let startWatchdogSeq = -1;
+// 打ち止め (start_failed) になった時刻 (performance.now)。
+// -1 は打ち止めになっていない状態。開始の意思が残っている
+// 間は、retryGivenUpStart が間隔を空けてウォッチドッグを
+// 武装し直す。開始が確認できた ('playing')・別の読み込みへ
+// 移った時点で畳む。
+let startGiveupAt = -1;
 
 /* ---- 回線切り替わり時の読み直し ----
    再生中に回線が切り替わると、要素は「再生中」のまま位置だけ
@@ -1578,6 +1585,7 @@ function playerTimerTick() {
   checkKnownDurationEnd();
   checkPlaybackStall();
   checkStartWatchdog();
+  retryGivenUpStart();
   // 回線切り替わりの印が立っていて回線が戻っていれば、再生中
   // の曲を読み直す ('online' を取りこぼした場合の拾い直し)。
   attemptRouteReload();
@@ -1629,14 +1637,38 @@ function checkStartWatchdog(blocked = false) {
       // フォールバック先が無い (直前まで鳴っていた要素が
       // 今の要素自身しかない等) 場合は、そのまま打ち止める。
       queueDiagEvent('start_failed', currentEpisode.value);
+      startGiveupAt = now;
       startWatchdog.disarm();
     }
   } else if (action === 'giveup') {
     // 診断: 再発行・フォールバックでも始まらなかったことを
-    // 残す。以後の回復は従来どおりフォアグラウンド復帰時に
-    // 委ねる (recover が出れば、そこで復旧したことが分かる)。
+    // 残す。以後の回復は、間隔を空けた試し直し
+    // (retryGivenUpStart) と、従来どおりフォアグラウンド
+    // 復帰時の回復 (recover) の両方に委ねる。
     queueDiagEvent('start_failed', currentEpisode.value);
+    startGiveupAt = now;
   }
+}
+
+/* ---- 打ち止め後の開始の試し直し ----
+   開始チェックが打ち止め (start_failed) になっても、再生の
+   意思が残っている間は諦めない。tick (playerTimerTick) と
+   回線の 'online' から呼ばれ、打ち止めから一定間隔
+   (START_RESUME_DELAY_MS) が空いていればウォッチドッグを
+   武装し直す (段階は最初から進み、再発行・フォールバックの
+   診断も通常どおり残るため、ログでは start_failed の後に
+   start_retry が再び現れる形になる)。ページが完全に凍結
+   している間は tick 自体が回らないため手当てできないが、
+   タイマーが間引かれているだけの状態なら、判定が時刻の差
+   ベースなので、たまに回る tick だけでも試行が続く。 */
+function retryGivenUpStart() {
+  if (startGiveupAt < 0) return;
+  if (!currentEpisode.value || !playWanted || episodePlayStarted) return;
+  if (startWatchdogSeq !== episodeLoadSeq) return;
+  const now = performance.now();
+  if (now - startGiveupAt < START_RESUME_DELAY_MS) return;
+  startGiveupAt = -1;
+  startWatchdog.arm(now);
 }
 
 // 開始しなかった要素に見切りをつけ、直前まで鳴っていた側の
@@ -2130,6 +2162,9 @@ function loadEpisode(article, { resume = true, diagAdvance = false } = {}) {
   // マイクロタスクで届くため、この同期的な武装が先に済む。
   startWatchdog.arm(performance.now());
   startWatchdogSeq = episodeLoadSeq;
+  // 前の読み込みの打ち止めは持ち越さない (この読み込みの
+  // 開始チェックが改めて見る)。
+  startGiveupAt = -1;
   // 回線切り替わりの印は前の曲へのものなので持ち越さない。
   routeReloadGuard.clear();
   if (oldDeck) {
@@ -2478,8 +2513,10 @@ function attachDeckListeners(el) {
     episodePlayStarted = true;
     // 開始が確認できたので開始ウォッチドッグを解除し、この
     // 要素を「直前まで鳴っていた要素」として控える (開始に
-    // 失敗したときのフォールバック先)。
+    // 失敗したときのフォールバック先)。打ち止めの試し直しも
+    // ここで畳む。
     startWatchdog.disarm();
+    startGiveupAt = -1;
     lastPlayedDeck = el;
     // 再生が始まったら、待機側で次曲の先読みを開始する
     // (二重バッファ。再生中はページが生きている間に読み終える)。
@@ -3293,6 +3330,9 @@ function onRouteOnline() {
   routeReloadGuard.note(performance.now());
   queueDiagEvent('route_online', currentEpisode.value);
   attemptRouteReload();
+  // 回線の回復は、開始できずに打ち止めた曲を試し直す好機でも
+  // ある (間隔の判定は retryGivenUpStart 側)。
+  retryGivenUpStart();
 }
 
 window.addEventListener('offline', onRouteOffline);
