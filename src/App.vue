@@ -1,6 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { API_URL, GOOGLE_CLIENT_ID } from './config.js';
+import { openPrivateRss, privateRssEndpoint, readPrivateRss } from './lib/privateRss.js';
 import {
   deleteFeed,
   exchangeSession,
@@ -259,6 +260,65 @@ watch(() => form.value.url, () => {
 
 const isReadonly = computed(() => session.value?.role === 'readonly');
 const isOwner = computed(() => session.value?.role === 'owner');
+// Private feeds never enter the ordinary timeline or its IndexedDB.
+const privateRssApi = privateRssEndpoint(import.meta.env, API_URL);
+const privateRssOptIn = ref(false);
+const privateRssFeeds = ref([]);
+const privateRssSelected = ref('');
+const privateRssRows = ref([]);
+const privateRssBusy = ref(false);
+const privateRssError = ref('');
+let privateRssSession = null;
+let privateRssEpoch = 0;
+let privateRssTimer;
+function clearPrivateRss() {
+  privateRssEpoch++;
+  privateRssSession = null;
+  privateRssFeeds.value = [];
+  privateRssSelected.value = '';
+  privateRssRows.value = [];
+  privateRssBusy.value = false;
+  privateRssError.value = '';
+  clearTimeout(privateRssTimer);
+}
+watch(() => session.value?.token, clearPrivateRss, { flush: 'sync' });
+onUnmounted(clearPrivateRss);
+function startPrivateRssLogin() {
+  privateRssOptIn.value = true;
+  signOut();
+}
+async function openPrivateRssSession(credential) {
+  const epoch = privateRssEpoch;
+  try {
+    const result = await openPrivateRss(credential, privateRssApi);
+    if (epoch !== privateRssEpoch || !isOwner.value) return;
+    privateRssSession = result;
+    privateRssFeeds.value = result.feeds;
+    privateRssSelected.value = result.feeds[0]?.id || '';
+    privateRssTimer = setTimeout(clearPrivateRss, Math.min(result.expires - Date.now(), 2147483647));
+  } catch {
+    if (epoch === privateRssEpoch) privateRssError.value = '非公開フィードを開けませんでした。';
+  }
+}
+async function refreshPrivateRss() {
+  if (!privateRssApi || !isOwner.value || !privateRssSession || privateRssBusy.value || !privateRssSelected.value) return;
+  if (privateRssSession.expires <= Date.now()) { clearPrivateRss(); return; }
+  const epoch = privateRssEpoch;
+  const selected = privateRssSelected.value;
+  privateRssBusy.value = true;
+  privateRssRows.value = [];
+  privateRssError.value = '';
+  try {
+    const rows = await readPrivateRss(privateRssSession.token, selected, privateRssApi);
+    if (epoch !== privateRssEpoch || !isOwner.value || selected !== privateRssSelected.value) return;
+    if (privateRssSession.expires <= Date.now()) clearPrivateRss();
+    else privateRssRows.value = rows;
+  } catch {
+    if (epoch === privateRssEpoch) privateRssError.value = '非公開フィードを取得できませんでした。';
+  } finally {
+    if (epoch === privateRssEpoch) privateRssBusy.value = false;
+  }
+}
 // YouTube フィードの ID 集合。記事が YouTube 由来かどうかは、
 // フィードの保存 URL からチャンネル ID かプレイリスト ID が取れるか
 // で判定する (サーバー側の RSS 出し分けと同じ判定)。
@@ -3249,6 +3309,10 @@ async function onCredential(response) {
   try {
     const data = await exchangeSession(response.credential);
     adoptSession(data);
+    if (privateRssApi && privateRssOptIn.value && isOwner.value) {
+      privateRssOptIn.value = false;
+      void openPrivateRssSession(response.credential);
+    }
     state.value = createListState();
     // 状態のリセットで消えた分を、開いた URL の指定から戻す。
     applyRoute(initialRoute);
@@ -3347,6 +3411,7 @@ onUnmounted(() => {
 // その接続と競合して固まることがある (再生中に管理画面から
 // ヘッダーのタイトルで開き直すと再現した)。
 window.addEventListener('pagehide', () => {
+  clearPrivateRss();
   // 視聴ログ: ページを離れる前に、貯まっている分を送る (best effort)。
   // 再生中のまま離れた場合は、ここまでの再生時間も確定する。
   flushPlayListen();
@@ -3436,6 +3501,9 @@ onMounted(async () => {
           <p v-if="booting || signingIn" class="hint"><span class="spinner"></span>読み込んでいます…</p>
           <p v-else class="hint">Googleログインが必要です。許可されたアカウントでサインインしてください。</p>
           <p v-if="googleScriptError" class="error">Googleログインスクリプトの読み込みに失敗しました。広告ブロック等を解除して再読み込みしてください。</p>
+          <label v-if="privateRssApi && !booting && !signingIn" class="hint">
+            <input v-model="privateRssOptIn" type="checkbox"> 非公開フィードも確認する
+          </label>
           <div v-show="!booting && !signingIn" ref="signinEl"></div>
         </section>
       </template>
@@ -3443,6 +3511,28 @@ onMounted(async () => {
       <template v-else>
         <p v-if="isReadonly" class="readonly-note">共有リンクで閲覧中（読み取り専用）です。既読はこの端末の中だけに記録されます。</p>
 
+        <section v-if="privateRssApi && isOwner && view === 'timeline'" class="panel">
+          <h2>非公開フィード</h2>
+          <p class="meta">本人だけが閲覧できます。共有リンクには表示されません。</p>
+          <button v-if="!privateRssFeeds.length" type="button" class="ghost" @click="startPrivateRssLogin">非公開フィード用に再ログイン</button>
+          <template v-else>
+            <label>
+              フィード
+              <select v-model="privateRssSelected" :disabled="privateRssBusy" @change="privateRssRows = []">
+                <option v-for="feed in privateRssFeeds" :key="feed.id" :value="feed.id">{{ feed.title }}</option>
+              </select>
+            </label>
+            <button type="button" class="ghost" :disabled="privateRssBusy" @click="refreshPrivateRss">更新</button>
+          </template>
+          <p v-if="privateRssError" class="error" role="status">{{ privateRssError }}</p>
+          <ul v-if="privateRssRows.length">
+            <li v-for="item in privateRssRows" :key="item.id">
+              <strong>{{ item.title }}</strong>
+              <p class="meta">{{ item.author }} · {{ formatPublishedAt(item.date) }}</p>
+              <p>{{ item.summary }}</p>
+            </li>
+          </ul>
+        </section>
         <template v-if="view === 'timeline'">
         <div class="filter-bar">
         <div v-if="categoryList.length" class="feed-chips category-chips" role="tablist" aria-label="カテゴリで絞り込み">
