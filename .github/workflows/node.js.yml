@@ -52,6 +52,7 @@ jobs:
           cp -r dist-staging/* dist/staging/
         env:
           VITE_URL_FETCH_TOKEN: ${{ secrets.URL_FETCH_TOKEN }}
+          VITE_PRIVATE_RSS_STAGING_API: ${{ secrets.PRIVATE_RSS_STAGING_API }}
 
       - name: "Deploy to gh-pages 🚀"
         uses: JamesIves/github-pages-deploy-action@releases/v3
