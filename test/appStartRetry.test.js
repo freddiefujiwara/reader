@@ -404,4 +404,84 @@ describe("play() が解決しても 'playing' が来ないときの開始チェ�
       vi.useRealTimers();
     }
   });
+
+  it('打ち止め後も、間隔を空けて開始を試し直し、始まれば止まる', async () => {
+    vi.useFakeTimers();
+    let nowVal = 0;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowVal);
+    try {
+      const flushFake = await mountFake([EP1, EP2]);
+      el.querySelectorAll('.article-card')[0].querySelector('.play-btn').click();
+      await flushFake();
+      const deckA = audioInstances[0];
+      expect(deckA.playCalls).toBe(1);
+      // 'playing' が来ないまま、再発行→打ち止めまで進める
+      // (フォールバック先は無い)。
+      await tick(flushFake, () => { nowVal = 3_500; });
+      expect(deckA.playCalls).toBe(2);
+      await tick(flushFake, () => { nowVal = 9_000; });
+      expect(deckA.playCalls).toBe(2);
+      // 打ち止めから間隔 (20秒) が空くまでは試し直さない。
+      await tick(flushFake, () => { nowVal = 20_000; });
+      expect(deckA.playCalls).toBe(2);
+      // 間隔が空いたら武装し直す (この tick ではまだ出さない)。
+      await tick(flushFake, () => { nowVal = 30_000; });
+      expect(deckA.playCalls).toBe(2);
+      // 次の tick で再発行の猶予を過ぎ、play() が再び出る。
+      await tick(flushFake, () => { nowVal = 34_000; });
+      expect(errors).toEqual([]);
+      expect(deckA.playCalls).toBe(3);
+      // 今度は開始したことにする。位置を進めながら tick を
+      // 回しても、それ以上は試さない (ストール検知に当たら
+      // ないよう、再生位置は進めておく)。
+      deckA.dispatchEvent(new window.Event('playing'));
+      await flushFake();
+      deckA.currentTime = 30;
+      await tick(flushFake, () => { nowVal = 60_000; });
+      deckA.currentTime = 90;
+      await tick(flushFake, () => { nowVal = 120_000; });
+      expect(errors).toEqual([]);
+      expect(deckA.playCalls).toBe(3);
+
+      // 終了の区切りでキューが送られ、診断が残る (再発行は
+      // 打ち止め前と試し直しの2回分)。
+      deckA.ended = true;
+      deckA.paused = true;
+      deckA.dispatchEvent(new window.Event('ended'));
+      await flushFake();
+      expect(errors).toEqual([]);
+      expect(eventsOf('start_retry', 'ep-1').length).toBe(2);
+      expect(eventsOf('start_failed', 'ep-1').length).toBe(1);
+      expect(eventsOf('start_fallback', 'ep-1')).toEqual([]);
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it('打ち止め後に本人が止めたら、試し直さない', async () => {
+    vi.useFakeTimers();
+    let nowVal = 0;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => nowVal);
+    try {
+      const flushFake = await mountFake([EP1, EP2]);
+      el.querySelectorAll('.article-card')[0].querySelector('.play-btn').click();
+      await flushFake();
+      const deckA = audioInstances[0];
+      await tick(flushFake, () => { nowVal = 3_500; });
+      await tick(flushFake, () => { nowVal = 9_000; });
+      expect(deckA.playCalls).toBe(2);
+      // 本人がプレイヤーで止める (再生の意思を下ろす)。
+      el.querySelector('.player-play').click();
+      await flushFake();
+      // 間隔を大きく過ぎても、試し直しは起きない。
+      await tick(flushFake, () => { nowVal = 60_000; });
+      await tick(flushFake, () => { nowVal = 120_000; });
+      expect(errors).toEqual([]);
+      expect(deckA.playCalls).toBe(2);
+    } finally {
+      nowSpy.mockRestore();
+      vi.useRealTimers();
+    }
+  });
 });
