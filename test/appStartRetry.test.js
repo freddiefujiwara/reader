@@ -269,10 +269,9 @@ describe('遷移直後に play() がブロックされたときの開始チェ�
     expect(eventsOf('start_failed', 'ep-2').length).toBe(1);
   });
 
-  it('画面が見えていないときは交代せず、鳴っていた要素へ読み直して始める', async () => {
+  it('画面が見えていないときも交代を試し、拒否されたら直前まで鳴っていた要素へ読み直して再生する', async () => {
     const { deckA, deckB } = await startAndPreload();
     // 交代先は常に拒否される設定にしておく (背面での実測の再現)。
-    // 背面では交代自体を試みないため、この拒否に当たらない。
     deckB.playHook = () => 'NotAllowedError';
     Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
     try {
@@ -281,23 +280,55 @@ describe('遷移直後に play() がブロックされたときの開始チェ�
       Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
     }
     expect(errors).toEqual([]);
-    // 曲は EP2 のまま。交代先は一度も試されず、直前まで鳴って
-    // いた deckA が EP2 を読み直して再生が始まっている。
+    // 曲は飛ばされず EP2 のまま。背面でも交代が試され、拒否
+    // されてフォールバックで deckA がアクティブに戻り、EP2 を
+    // 読み直して再生が始まっている (前面での拒否時と同じ帰結)。
     expect(el.querySelector('.player-title').textContent).toBe('エピソード2');
-    expect(deckB.playCalls, '交代先は試されない').toBe(0);
+    expect(deckB.playCalls, '交代先は初回+再発行の2回試される').toBe(2);
+    expect(deckB.src, '失敗した側は待機側として空に戻る').toBe('');
     expect(deckA.src).toBe('https://example.com/ep2.mp3');
+    expect(deckA.playCalls, 'deckA は EP1 の開始とフォールバックの2回').toBe(2);
     expect(deckA.paused).toBe(false);
 
     // 実際に開始したことにする (ウォッチドッグが解除される)。
     deckA.dispatchEvent(new window.Event('playing'));
     await flush();
-    // 終了の区切りでキューが送られ、遷移は advance_load として
-    // 残る (advance_swap ではない)。拒否・再発行・フォールバック
-    // の診断は出ない。
+    // 終了の区切りでキューが送られ、診断が理由つきで残る。
     await endDeck(deckA);
     expect(errors).toEqual([]);
-    expect(eventsOf('advance_load', 'ep-2').length).toBe(1);
-    expect(eventsOf('advance_swap', 'ep-2')).toEqual([]);
+    expect(eventsOf('advance_swap', 'ep-2').length).toBe(1);
+    expect(eventsOf('play_rejected_not_allowed', 'ep-2').length).toBe(2);
+    expect(eventsOf('start_retry', 'ep-2').length).toBe(1);
+    expect(eventsOf('start_fallback', 'ep-2').length).toBe(1);
+    expect(eventsOf('start_failed', 'ep-2')).toEqual([]);
+  });
+
+  it('画面が見えていないときでも、交代先が受け入れれば先読みのまま即座に始まる', async () => {
+    const { deckA, deckB } = await startAndPreload();
+    Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' });
+    try {
+      await endDeck(deckA);
+    } finally {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'visible' });
+    }
+    expect(errors).toEqual([]);
+    // 曲は EP2。交代先がそのままアクティブになって再生が始まり、
+    // deckA への読み直しは起きていない (deckA は待機側として
+    // 空に戻り、play は EP1 の開始の1回だけ)。
+    expect(el.querySelector('.player-title').textContent).toBe('エピソード2');
+    expect(deckB.playCalls).toBe(1);
+    expect(deckB.paused).toBe(false);
+    expect(deckA.playCalls, 'deckA は EP1 の開始の1回だけ (読み直しなし)').toBe(1);
+    expect(deckA.src, '旧要素は待機側として空に戻る').toBe('');
+
+    // 実際に開始したことにする (ウォッチドッグが解除される)。
+    deckB.dispatchEvent(new window.Event('playing'));
+    await flush();
+    // 終了の区切りでキューが送られ、遷移は advance_swap として
+    // 残り、拒否・再発行・フォールバックの診断は出ない。
+    await endDeck(deckB);
+    expect(errors).toEqual([]);
+    expect(eventsOf('advance_swap', 'ep-2').length).toBe(1);
     expect(eventsOf('play_rejected_not_allowed', 'ep-2')).toEqual([]);
     expect(eventsOf('start_retry', 'ep-2')).toEqual([]);
     expect(eventsOf('start_fallback', 'ep-2')).toEqual([]);
