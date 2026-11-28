@@ -1361,16 +1361,6 @@ function unloadDeck(el) {
   el.load();
 }
 
-// 画面が見えていない (ロック画面・バックグラウンド) か。背面では
-// 待機側の要素の play() が WebKit に拒否されやすい (2026-11-27 の
-// 実測: 前面での役割交代は成功する一方、背面での交代は8回すべて
-// 拒否され、毎回フォールバックで直前まで鳴っていた要素へ戻った)。
-// 背面での曲の切り替わりは、最初から鳴っていた要素へ読み直す
-// 経路 (役割交代をしない従来経路) を取り、拒否→再発行→
-// フォールバックの迂回と、その間の無音を無くす。
-function isDocumentHidden() {
-  return typeof document !== 'undefined' && document.visibilityState === 'hidden';
-}
 const currentEpisode = ref(null);
 const isPlaying = ref(false);
 // 音声データ待ち (初回再生前・シーク中) の読み込み表示。
@@ -2151,12 +2141,18 @@ function loadEpisode(article, { resume = true, diagAdvance = false } = {}) {
   // (途中の要素でも、昇格後の play() で取得が続き、再生しながら
   // 残りを読み込めるため)。それ以外は先読みを破棄し、従来どおり
   // アクティブ側へ URL を載せ直す。画面が見えていないときも
-  // 交代しない (背面では待機側の play() が拒否されやすいため。
-  // isDocumentHidden のコメント参照)。
+  // 交代を試す。背面では待機側の play() が拒否されやすい
+  // (2026-11-27 の実測: 背面での交代は8回すべて拒否された) が、
+  // 拒否された場合は開始チェック (checkStartWatchdog) の再発行→
+  // フォールバックで直前まで鳴っていた要素へ読み直すため、
+  // 最終的には読み直し経路と同じ状態になる。交代が通れば
+  // 先読み済みのバッファから即座に始まる (背面では交代しない
+  // 方式 (PR #157) は、切り替わりごとに再ダウンロードになり、
+  // 回線が不安定な環境で切り替わりごとに止まりやすかった。
+  // 2026-11-29 の実測)。
   const standby = existingStandby();
   const swap = !!standby && preloadId === ep.id && !preloadFailed && !!ep.audioUrl
-    && standby.src === ep.audioUrl
-    && !isDocumentHidden();
+    && standby.src === ep.audioUrl;
   if (!swap) discardPreload();
   savePlayPos();
   // 視聴ログ: 前のエピソードの再生時間は、切り替えの前に確定だけ
