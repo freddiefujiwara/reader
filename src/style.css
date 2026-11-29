@@ -738,6 +738,11 @@ button.ghost.active {
   overflow-wrap: anywhere;
 }
 
+/* 本文中の URL リンク (linkify)。周囲の要約テキストと区別できる色にする。 */
+.article-summary a {
+  color: var(--link);
+}
+
 /* 「もっと見る」で展開した要約: 行数制限を外して全文を出す。
    取り込みで残した改行は展開時だけ効かせる。閉じた状態 (通常の
    white-space) では改行は空白として流れ、3行省略の見た目を保つ。 */

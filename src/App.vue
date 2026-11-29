@@ -101,6 +101,7 @@ import { fetchAllFeeds, fetchFeedXml, fetchOneFeed } from './lib/feedFetch.js';
 import { withTimeout } from './lib/retry.js';
 import { createScrollRestorer } from './lib/scrollRestore.js';
 import { formatPublishedAt } from './lib/format.js';
+import { splitLinkifiedText } from './lib/linkify.js';
 import {
   buildQueue,
   clampSeek,
@@ -402,6 +403,12 @@ const scheduleMeasureSummaries = createDeferredMeasure(measureSummaries);
 function summaryDisplayText(a) {
   if (expandedSummaryIds.value.has(a.id) && a.content) return a.content;
   return a.summary || '';
+}
+
+// 本文中の URL をリンクとして描画するための断片列 (linkify.js)。
+// v-html は使わず、テキストノードと <a :href> で描画する。
+function summaryParts(a) {
+  return splitLinkifiedText(summaryDisplayText(a));
 }
 
 // 全文が要約より長い (＝展開すると表示が増える) 記事かどうか。
@@ -3542,7 +3549,7 @@ onMounted(async () => {
               :ref="(el) => registerSummaryEl(a.id, el)"
               class="article-summary"
               :class="{ expanded: expandedSummaryIds.has(a.id) }"
-            >{{ summaryDisplayText(a) }}</p>
+            ><template v-for="(part, i) in summaryParts(a)" :key="i"><a v-if="part.url" :href="part.url" target="_blank" rel="noopener" @click.stop>{{ part.url }}</a><template v-else>{{ part.text }}</template></template></p>
             <button
               v-if="(a.summary || a.content) && (expandedSummaryIds.has(a.id) || clampedSummaryIds.has(a.id) || hasLongContent(a))"
               type="button"
