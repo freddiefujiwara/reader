@@ -161,6 +161,10 @@ describe('非公開フィードの通常フィード化', () => {
     installGoogle();
     mountApp();
     await flushUntil(() => cardsWithTitle(fixtureRow.title).length === 1);
+    // カードは端末内の保存分から先に出ることがあるため、
+    // 一覧の取り直しが記録されるまで待ってから確認する。
+    await flushUntil(() => postJson.mock.calls.some(([b]) => b.action === 'private_rss_list'
+      && b.sessionToken === 'synthetic-private-session'));
     expect(categoryChip('個人')).not.toBeUndefined();
     // 再ログインはしていない: どちらのセッション交換も呼ばれず、
     // 保存済みの非公開トークンで一覧を取り直している。
