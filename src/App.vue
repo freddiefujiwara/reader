@@ -2,16 +2,6 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { API_URL, GOOGLE_CLIENT_ID } from './config.js';
 import {
-  clearPrivateSession, listPrivateRss, loadPrivateSession, openPrivateRss,
-  privateRssEndpoint, readPrivateRss, savePrivateSession,
-} from './lib/privateRss.js';
-import {
-  isPrivateFeedId,
-  privateFeedRecord,
-  privateItemsToEntries,
-  privateSourceId,
-} from './lib/privateFeed.js';
-import {
   deleteFeed,
   exchangeSession,
   exchangeShare,
@@ -151,6 +141,15 @@ const year = new Date().getFullYear();
 // フィードの選択を表すパスを含まないため、常に素のトップへ飛ぶ。
 const topUrl = import.meta.env.BASE_URL;
 
+// 非公開フィードの通常フィード化に伴い廃止した専用セッションの
+// 保存分 (トークン) が端末に残っていたら消す。
+try {
+  localStorage.removeItem('reader:private-session:v1');
+  localStorage.removeItem('reader:private-session:v1:staging');
+} catch {
+  // 消せなくても致命的ではない。
+}
+
 const session = ref(loadSession());
 const bootError = ref('');
 // 起動中 (セッション復元・共有リンク交換) とサインイン交換中は
@@ -268,112 +267,6 @@ watch(() => form.value.url, () => {
 
 const isReadonly = computed(() => session.value?.role === 'readonly');
 const isOwner = computed(() => session.value?.role === 'owner');
-// 非公開フィードは専用セクションではなく、通常のフィードとして
-// 「個人」カテゴリでタイムラインへ出す。取り込み先は通常フィードと
-// 同じローカル DB で、本人セッションのときだけ表示し、ログアウトや
-// セッション切れではローカルからも消す。
-const privateRssApi = privateRssEndpoint(import.meta.env, API_URL);
-let privateRssSession = null;
-let privateRssEpoch = 0;
-let privateRssTimer;
-function clearPrivateRss() {
-  privateRssEpoch++;
-  privateRssSession = null;
-  clearTimeout(privateRssTimer);
-  clearPrivateSession();
-  void removePrivateFeedsFromLocal();
-}
-
-// 端末に残っている非公開セッションを復元する (起動時に本人
-// セッションがある場合)。トークンと有効期限だけから戻し、
-// フィード一覧は取り込み時にあらためて取得する。
-function restorePrivateRssSession() {
-  if (!privateRssApi || !isOwner.value || privateRssSession) return;
-  const stored = loadPrivateSession();
-  if (!stored) return;
-  privateRssSession = { token: stored.token, expires: stored.expires, feeds: null };
-  if (stored.expires) {
-    privateRssTimer = setTimeout(
-      clearPrivateRss, Math.min(stored.expires - Date.now(), 2147483647),
-    );
-  }
-}
-
-// ローカルの非公開フィードとその記事を端末から消す (ログアウト・
-// セッション切れ用)。共有セッション等へメールが残らないようにする。
-async function removePrivateFeedsFromLocal() {
-  try {
-    const feeds = await loadLocalFeeds();
-    const privates = feeds.filter((f) => isPrivateFeedId(f.id));
-    if (!privates.length) return;
-    const ids = new Set(privates.map((f) => f.id));
-    const records = await loadLocalArticles();
-    const articleIds = records.filter((r) => ids.has(r.feed_id)).map((r) => r.id);
-    if (articleIds.length) await deleteLocalArticles(articleIds);
-    await saveLocalFeeds(feeds.filter((f) => !ids.has(f.id)));
-    await reloadLocal();
-  } catch {
-    // ローカル掃除に失敗しても、表示側は本人セッション以外では
-    // 非公開フィードを出さないため、情報は表に出ない。
-  }
-}
-
-// 非公開フィードを通常の取り込み経路でローカルへ取り込む。合成
-// フィードをローカルのフィード一覧へ足し、各フィードの記事を
-// ingestFeedArticles で取り込む (削除同期つき: 元の未読集合から
-// 外れたメールは次回の取り込みで消える)。反映は呼び出し側の
-// reloadLocal に任せる。
-async function syncPrivateFeeds() {
-  if (!privateRssApi || !isOwner.value || !privateRssSession) return;
-  if (privateRssSession.expires <= Date.now()) { clearPrivateRss(); return; }
-  const epoch = privateRssEpoch;
-  const session = privateRssSession;
-  if (!Array.isArray(session.feeds)) {
-    // 復元したセッションはフィード一覧を持っていないため、ここで
-    // 取得する。失敗したらセッションごと破棄する (失効扱い)。
-    try {
-      session.feeds = await listPrivateRss(session.token, privateRssApi);
-    } catch {
-      clearPrivateRss();
-      return;
-    }
-    if (epoch !== privateRssEpoch) return;
-  }
-  const records = session.feeds
-    .map(privateFeedRecord)
-    .filter(Boolean);
-  if (!records.length) return;
-  try {
-    const feeds = await loadLocalFeeds();
-    await saveLocalFeeds(feeds.filter((f) => !isPrivateFeedId(f.id)).concat(records));
-    const fetchedAt = new Date().toISOString();
-    for (const record of records) {
-      const items = await readPrivateRss(session.token, privateSourceId(record.id), privateRssApi);
-      if (epoch !== privateRssEpoch) return;
-      await ingestFeedArticles(
-        record, privateItemsToEntries(items), fetchedAt, null, { feedComplete: true },
-      );
-    }
-  } catch {
-    // 取り込みに失敗したフィードは前回のローカル分をそのまま残す
-    // (通常フィードの背景更新と同じ扱い)。
-  }
-}
-watch(() => session.value?.token, clearPrivateRss, { flush: 'sync' });
-async function openPrivateRssSession(credential) {
-  const epoch = privateRssEpoch;
-  try {
-    const result = await openPrivateRss(credential, privateRssApi);
-    if (epoch !== privateRssEpoch || !isOwner.value) return;
-    privateRssSession = result;
-    savePrivateSession(result);
-    privateRssTimer = setTimeout(clearPrivateRss, Math.min(result.expires - Date.now(), 2147483647));
-    await syncPrivateFeeds();
-    if (epoch === privateRssEpoch) await reloadLocal();
-  } catch {
-    // 開けなければ非公開フィードは出さない (通常フィードは通常どおり)。
-  }
-}
 // YouTube フィードの ID 集合。記事が YouTube 由来かどうかは、
 // フィードの保存 URL からチャンネル ID かプレイリスト ID が取れるか
 // で判定する (サーバー側の RSS 出し分けと同じ判定)。
@@ -836,11 +729,7 @@ const pendingStarMarks = new Map();
 
 // DB の中身を state へ読み直す。未読数はローカルの記事から数える。
 async function reloadLocal() {
-  const [allFeeds, allRecords] = await Promise.all([loadLocalFeeds(), loadLocalArticles()]);
-  // 非公開フィードは本人セッションのときだけ出す。ローカルに残って
-  // いても、共有セッション等ではタイムラインへ出さない。
-  const feeds = isOwner.value ? allFeeds : allFeeds.filter((f) => !isPrivateFeedId(f.id));
-  const records = isOwner.value ? allRecords : allRecords.filter((r) => !isPrivateFeedId(r.feed_id));
+  const [feeds, records] = await Promise.all([loadLocalFeeds(), loadLocalArticles()]);
   const titles = {};
   feeds.forEach((f) => { titles[f.id] = feedDisplayName(f); });
   const loaded = sortArticlesDesc(records.map((r) => articleRecordToView(r, titles[r.feed_id])));
@@ -915,12 +804,6 @@ async function refreshOnce() {
     // キャッシュの上書き前に呼ぶ)。
     await migrateYouTubeChannelUrlIds(feeds);
     if (listOk) {
-      // 非公開フィード (ローカル合成) はサーバーの一覧に無いため、
-      // ローカルに残っている分を一覧へ戻してから保存する (残骸掃除で
-      // 記事ごと消えてしまわないようにするため)。
-      const localFeeds = await loadLocalFeeds();
-      const keptPrivate = localFeeds.filter((f) => isPrivateFeedId(f.id));
-      if (keptPrivate.length) feeds = feeds.concat(keptPrivate);
       await saveLocalFeeds(feeds);
 
       // サーバーの一覧を確認できた場合だけ、削除済みフィードの記事を落とす。
@@ -948,9 +831,7 @@ async function refreshOnce() {
     const nextHashes = {};
     feeds.forEach((f) => { if (storedHashes[f.id]) nextHashes[f.id] = storedHashes[f.id]; });
     const results = await fetchAllFeeds(
-      // 非公開フィードは URL を持たず取得経路が別なので、通常の
-      // 一括取得からは外す (取り込みは syncPrivateFeeds が担う)。
-      feeds.filter((f) => !isPrivateFeedId(f.id)),
+      feeds,
       hasTransfer ? {} : { contentHashFor: (feed) => nextHashes[feed.id] || null }
     );
     for (const result of results) {
@@ -1028,10 +909,6 @@ async function refreshOnce() {
     }
     const tombPruneIds = planTombstonePrune(await loadLocalTombstones(), pruneNow);
     if (tombPruneIds.length) await deleteLocalTombstones(tombPruneIds);
-
-    // 非公開フィード (本人セッションで開いているときだけ) も、
-    // 同じ更新の流れで取り込んでから表示へ反映する。
-    await syncPrivateFeeds();
 
     await reloadLocal();
     listError.value = '';
@@ -1212,9 +1089,6 @@ async function applyStar(article, on) {
     listError.value = `保存できませんでした（${e.message}）。`;
     return;
   }
-  // 非公開フィードの記事はサーバーに無いため、スターはローカル
-  // だけで完結させる (サーバー同期の対象にしない)。
-  if (isPrivateFeedId(article.feedId)) return;
   try {
     await setStar(session.value.token, article.id, next.starred);
   } catch (e) {
@@ -3343,9 +3217,6 @@ async function onCredential(response) {
   try {
     const data = await exchangeSession(response.credential);
     adoptSession(data);
-    if (privateRssApi && isOwner.value) {
-      void openPrivateRssSession(response.credential);
-    }
     state.value = createListState();
     // 状態のリセットで消えた分を、開いた URL の指定から戻す。
     applyRoute(initialRoute);
@@ -3483,7 +3354,6 @@ onMounted(async () => {
   const shared = await tryShareFromHash();
   booting.value = false;
   if (shared || session.value) {
-    if (!shared) restorePrivateRssSession();
     await initTimeline();
   } else {
     loading.value = false;
