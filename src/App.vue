@@ -3,6 +3,12 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { API_URL, GOOGLE_CLIENT_ID } from './config.js';
 import { openPrivateRss, privateRssEndpoint, readPrivateRss } from './lib/privateRss.js';
 import {
+  isPrivateFeedId,
+  privateFeedRecord,
+  privateItemsToEntries,
+  privateSourceId,
+} from './lib/privateFeed.js';
+import {
   deleteFeed,
   exchangeSession,
   exchangeShare,
@@ -260,63 +266,84 @@ watch(() => form.value.url, () => {
 
 const isReadonly = computed(() => session.value?.role === 'readonly');
 const isOwner = computed(() => session.value?.role === 'owner');
-// Private feeds never enter the ordinary timeline or its IndexedDB.
+// 非公開フィードは専用セクションではなく、通常のフィードとして
+// 「個人」カテゴリでタイムラインへ出す。取り込み先は通常フィードと
+// 同じローカル DB で、本人セッションのときだけ表示し、ログアウトや
+// セッション切れではローカルからも消す。
 const privateRssApi = privateRssEndpoint(import.meta.env, API_URL);
 const privateRssOptIn = ref(false);
-const privateRssFeeds = ref([]);
-const privateRssSelected = ref('');
-const privateRssRows = ref([]);
-const privateRssBusy = ref(false);
-const privateRssError = ref('');
 let privateRssSession = null;
 let privateRssEpoch = 0;
 let privateRssTimer;
 function clearPrivateRss() {
   privateRssEpoch++;
   privateRssSession = null;
-  privateRssFeeds.value = [];
-  privateRssSelected.value = '';
-  privateRssRows.value = [];
-  privateRssBusy.value = false;
-  privateRssError.value = '';
   clearTimeout(privateRssTimer);
+  void removePrivateFeedsFromLocal();
+}
+
+// ローカルの非公開フィードとその記事を端末から消す (ログアウト・
+// セッション切れ用)。共有セッション等へメールが残らないようにする。
+async function removePrivateFeedsFromLocal() {
+  try {
+    const feeds = await loadLocalFeeds();
+    const privates = feeds.filter((f) => isPrivateFeedId(f.id));
+    if (!privates.length) return;
+    const ids = new Set(privates.map((f) => f.id));
+    const records = await loadLocalArticles();
+    const articleIds = records.filter((r) => ids.has(r.feed_id)).map((r) => r.id);
+    if (articleIds.length) await deleteLocalArticles(articleIds);
+    await saveLocalFeeds(feeds.filter((f) => !ids.has(f.id)));
+    await reloadLocal();
+  } catch {
+    // ローカル掃除に失敗しても、表示側は本人セッション以外では
+    // 非公開フィードを出さないため、情報は表に出ない。
+  }
+}
+
+// 非公開フィードを通常の取り込み経路でローカルへ取り込む。合成
+// フィードをローカルのフィード一覧へ足し、各フィードの記事を
+// ingestFeedArticles で取り込む (削除同期つき: 元の未読集合から
+// 外れたメールは次回の取り込みで消える)。反映は呼び出し側の
+// reloadLocal に任せる。
+async function syncPrivateFeeds() {
+  if (!privateRssApi || !isOwner.value || !privateRssSession) return;
+  if (privateRssSession.expires <= Date.now()) { clearPrivateRss(); return; }
+  const epoch = privateRssEpoch;
+  const session = privateRssSession;
+  const records = (Array.isArray(session.feeds) ? session.feeds : [])
+    .map(privateFeedRecord)
+    .filter(Boolean);
+  if (!records.length) return;
+  try {
+    const feeds = await loadLocalFeeds();
+    await saveLocalFeeds(feeds.filter((f) => !isPrivateFeedId(f.id)).concat(records));
+    const fetchedAt = new Date().toISOString();
+    for (const record of records) {
+      const items = await readPrivateRss(session.token, privateSourceId(record.id), privateRssApi);
+      if (epoch !== privateRssEpoch) return;
+      await ingestFeedArticles(
+        record, privateItemsToEntries(items), fetchedAt, null, { feedComplete: true },
+      );
+    }
+  } catch {
+    // 取り込みに失敗したフィードは前回のローカル分をそのまま残す
+    // (通常フィードの背景更新と同じ扱い)。
+  }
 }
 watch(() => session.value?.token, clearPrivateRss, { flush: 'sync' });
 onUnmounted(clearPrivateRss);
-function startPrivateRssLogin() {
-  privateRssOptIn.value = true;
-  signOut();
-}
 async function openPrivateRssSession(credential) {
   const epoch = privateRssEpoch;
   try {
     const result = await openPrivateRss(credential, privateRssApi);
     if (epoch !== privateRssEpoch || !isOwner.value) return;
     privateRssSession = result;
-    privateRssFeeds.value = result.feeds;
-    privateRssSelected.value = result.feeds[0]?.id || '';
     privateRssTimer = setTimeout(clearPrivateRss, Math.min(result.expires - Date.now(), 2147483647));
+    await syncPrivateFeeds();
+    if (epoch === privateRssEpoch) await reloadLocal();
   } catch {
-    if (epoch === privateRssEpoch) privateRssError.value = '非公開フィードを開けませんでした。';
-  }
-}
-async function refreshPrivateRss() {
-  if (!privateRssApi || !isOwner.value || !privateRssSession || privateRssBusy.value || !privateRssSelected.value) return;
-  if (privateRssSession.expires <= Date.now()) { clearPrivateRss(); return; }
-  const epoch = privateRssEpoch;
-  const selected = privateRssSelected.value;
-  privateRssBusy.value = true;
-  privateRssRows.value = [];
-  privateRssError.value = '';
-  try {
-    const rows = await readPrivateRss(privateRssSession.token, selected, privateRssApi);
-    if (epoch !== privateRssEpoch || !isOwner.value || selected !== privateRssSelected.value) return;
-    if (privateRssSession.expires <= Date.now()) clearPrivateRss();
-    else privateRssRows.value = rows;
-  } catch {
-    if (epoch === privateRssEpoch) privateRssError.value = '非公開フィードを取得できませんでした。';
-  } finally {
-    if (epoch === privateRssEpoch) privateRssBusy.value = false;
+    // 開けなければ非公開フィードは出さない (通常フィードは通常どおり)。
   }
 }
 // YouTube フィードの ID 集合。記事が YouTube 由来かどうかは、
@@ -781,7 +808,11 @@ const pendingStarMarks = new Map();
 
 // DB の中身を state へ読み直す。未読数はローカルの記事から数える。
 async function reloadLocal() {
-  const [feeds, records] = await Promise.all([loadLocalFeeds(), loadLocalArticles()]);
+  const [allFeeds, allRecords] = await Promise.all([loadLocalFeeds(), loadLocalArticles()]);
+  // 非公開フィードは本人セッションのときだけ出す。ローカルに残って
+  // いても、共有セッション等ではタイムラインへ出さない。
+  const feeds = isOwner.value ? allFeeds : allFeeds.filter((f) => !isPrivateFeedId(f.id));
+  const records = isOwner.value ? allRecords : allRecords.filter((r) => !isPrivateFeedId(r.feed_id));
   const titles = {};
   feeds.forEach((f) => { titles[f.id] = feedDisplayName(f); });
   const loaded = sortArticlesDesc(records.map((r) => articleRecordToView(r, titles[r.feed_id])));
@@ -856,6 +887,12 @@ async function refreshOnce() {
     // キャッシュの上書き前に呼ぶ)。
     await migrateYouTubeChannelUrlIds(feeds);
     if (listOk) {
+      // 非公開フィード (ローカル合成) はサーバーの一覧に無いため、
+      // ローカルに残っている分を一覧へ戻してから保存する (残骸掃除で
+      // 記事ごと消えてしまわないようにするため)。
+      const localFeeds = await loadLocalFeeds();
+      const keptPrivate = localFeeds.filter((f) => isPrivateFeedId(f.id));
+      if (keptPrivate.length) feeds = feeds.concat(keptPrivate);
       await saveLocalFeeds(feeds);
 
       // サーバーの一覧を確認できた場合だけ、削除済みフィードの記事を落とす。
@@ -883,7 +920,9 @@ async function refreshOnce() {
     const nextHashes = {};
     feeds.forEach((f) => { if (storedHashes[f.id]) nextHashes[f.id] = storedHashes[f.id]; });
     const results = await fetchAllFeeds(
-      feeds,
+      // 非公開フィードは URL を持たず取得経路が別なので、通常の
+      // 一括取得からは外す (取り込みは syncPrivateFeeds が担う)。
+      feeds.filter((f) => !isPrivateFeedId(f.id)),
       hasTransfer ? {} : { contentHashFor: (feed) => nextHashes[feed.id] || null }
     );
     for (const result of results) {
@@ -961,6 +1000,10 @@ async function refreshOnce() {
     }
     const tombPruneIds = planTombstonePrune(await loadLocalTombstones(), pruneNow);
     if (tombPruneIds.length) await deleteLocalTombstones(tombPruneIds);
+
+    // 非公開フィード (本人セッションで開いているときだけ) も、
+    // 同じ更新の流れで取り込んでから表示へ反映する。
+    await syncPrivateFeeds();
 
     await reloadLocal();
     listError.value = '';
@@ -1141,6 +1184,9 @@ async function applyStar(article, on) {
     listError.value = `保存できませんでした（${e.message}）。`;
     return;
   }
+  // 非公開フィードの記事はサーバーに無いため、スターはローカル
+  // だけで完結させる (サーバー同期の対象にしない)。
+  if (isPrivateFeedId(article.feedId)) return;
   try {
     await setStar(session.value.token, article.id, next.starred);
   } catch (e) {
@@ -3507,28 +3553,6 @@ onMounted(async () => {
       <template v-else>
         <p v-if="isReadonly" class="readonly-note">共有リンクで閲覧中（読み取り専用）です。既読はこの端末の中だけに記録されます。</p>
 
-        <section v-if="privateRssApi && isOwner && view === 'timeline'" class="panel">
-          <h2>非公開フィード</h2>
-          <p class="meta">本人だけが閲覧できます。共有リンクには表示されません。</p>
-          <button v-if="!privateRssFeeds.length" type="button" class="ghost" @click="startPrivateRssLogin">非公開フィード用に再ログイン</button>
-          <template v-else>
-            <label>
-              フィード
-              <select v-model="privateRssSelected" :disabled="privateRssBusy" @change="privateRssRows = []">
-                <option v-for="feed in privateRssFeeds" :key="feed.id" :value="feed.id">{{ feed.title }}</option>
-              </select>
-            </label>
-            <button type="button" class="ghost" :disabled="privateRssBusy" @click="refreshPrivateRss">更新</button>
-          </template>
-          <p v-if="privateRssError" class="error" role="status">{{ privateRssError }}</p>
-          <ul v-if="privateRssRows.length">
-            <li v-for="item in privateRssRows" :key="item.id">
-              <strong>{{ item.title }}</strong>
-              <p class="meta">{{ item.author }} · {{ formatPublishedAt(item.date) }}</p>
-              <p>{{ item.summary }}</p>
-            </li>
-          </ul>
-        </section>
         <template v-if="view === 'timeline'">
         <div class="filter-bar">
         <div v-if="categoryList.length" class="feed-chips category-chips" role="tablist" aria-label="カテゴリで絞り込み">
