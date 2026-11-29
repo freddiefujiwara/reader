@@ -110,15 +110,12 @@ const cardsWithTitle = title => articleCards().filter(c => c.textContent.include
 const categoryChip = name => [...el.querySelectorAll('.category-chips .chip')]
   .find(c => c.textContent.trim() === name);
 
-// 本人ログイン (非公開フィードの確認にチェック) から、非公開メールが
-// 通常の記事カードとしてタイムラインに出るまで進める。
+// 本人ログインから、非公開メールが通常の記事カードとして
+// タイムラインに出るまで進める (ログインすれば自動で出る)。
 async function openOwnerTimeline() {
   installGoogle();
   mountApp();
-  await flushUntil(() => credentialCallback && el.querySelector('input[type=checkbox]'));
-  const optIn = el.querySelector('input[type=checkbox]');
-  expect(optIn).not.toBeNull();
-  optIn.click();
+  await flushUntil(() => credentialCallback);
   await credentialCallback({ credential: 'fixture-id-token' });
   await flushUntil(() => cardsWithTitle(fixtureRow.title).length === 1);
 }
@@ -135,8 +132,11 @@ describe('非公開フィードの通常フィード化', () => {
     await flushUntil(() => button('更新'));
     await flushRound();
     expect(cardsWithTitle(fixtureRow.title)).toHaveLength(1);
-    // 非公開セッションやメール内容は localStorage へは残さない。
-    expect(Object.values(localStorage).join(' ')).not.toMatch(/synthetic-private-session|架空の非公開/);
+    // メール内容は localStorage へ残さない。残るのは非公開
+    // セッションのトークンと有効期限だけで、再表示に使う。
+    expect(Object.values(localStorage).join(' ')).not.toMatch(/架空の非公開/);
+    expect(localStorage.getItem('reader:private-session:v1:staging'))
+      .toContain('synthetic-private-session');
     app.unmount();
     el.remove();
     postJson.mockClear();
@@ -148,6 +148,31 @@ describe('非公開フィードの通常フィード化', () => {
     expect(el.textContent).not.toContain(fixtureRow.title);
     expect(el.textContent).not.toContain('架空のフィード');
     expect(postJson).not.toHaveBeenCalled();
+    expect(errors).toEqual([]);
+  });
+
+  it('保存済みのセッションからは再ログインなしで表示され、ページを離れても消えない', async () => {
+    localStorage.setItem('reader:session:v1:staging', JSON.stringify({
+      token: 'regular-owner', role: 'owner', expiresAt: null,
+    }));
+    localStorage.setItem('reader:private-session:v1:staging', JSON.stringify({
+      token: 'synthetic-private-session', expires: Date.parse('2099-01-01T00:00:00Z'),
+    }));
+    installGoogle();
+    mountApp();
+    await flushUntil(() => cardsWithTitle(fixtureRow.title).length === 1);
+    expect(categoryChip('個人')).not.toBeUndefined();
+    // 再ログインはしていない: どちらのセッション交換も呼ばれず、
+    // 保存済みの非公開トークンで一覧を取り直している。
+    expect(exchangeSession).not.toHaveBeenCalled();
+    const privateCalls = postJson.mock.calls.map(([body]) => body);
+    expect(privateCalls.some((b) => b.action === 'exchange_session')).toBe(false);
+    expect(privateCalls.some((b) => b.action === 'private_rss_list'
+      && b.sessionToken === 'synthetic-private-session')).toBe(true);
+    // ページを離れても (pagehide) ローカル分は消えない。
+    window.dispatchEvent(new Event('pagehide'));
+    await flushRound();
+    expect(cardsWithTitle(fixtureRow.title)).toHaveLength(1);
     expect(errors).toEqual([]);
   });
 
@@ -171,6 +196,8 @@ describe('非公開フィードの通常フィード化', () => {
     await flushUntil(() => el.querySelector('.signin-box'));
     await flushRound();
     expect(el.textContent).not.toContain(fixtureRow.title);
+    // ログアウトで保存済みの非公開セッションも消える。
+    expect(localStorage.getItem('reader:private-session:v1:staging')).toBeNull();
     expect(errors).toEqual([]);
   });
 });
