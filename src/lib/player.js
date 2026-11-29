@@ -438,9 +438,8 @@ export function foregroundRecoveryAction({ hasEpisode, playWanted, ended, endFlo
      猶予を過ぎても未開始 → 'retry' (play() を再発行)
      さらに過ぎても未開始 → 'fallback' (直前まで鳴っていた
                              側の要素へ読み直して再生)
-     さらに過ぎても未開始 → 'giveup' (打ち止め。App.vue 側が
-                             間隔を空けて武装し直し、試行を続ける。
-                             フォアグラウンド回復も従来どおり)
+     さらに過ぎても未開始 → 'giveup' (打ち止め。従来どおり
+                             フォアグラウンド回復に委ねる)
    判定は時刻の差だけ (ストール検知と同じ考え方) で、実行は
    App.vue 側が担う。タイマーが回らないバックグラウンドでも
    play() の拒否は即座に分かるため、その場合は blocked で
@@ -455,11 +454,6 @@ export const START_RETRY_DELAY_MS = 3_000;
 export const START_FALLBACK_DELAY_MS = 5_000;
 // フォールバックしてから打ち止めまでの猶予 (ミリ秒)。
 export const START_GIVEUP_DELAY_MS = 5_000;
-// 打ち止め (start_failed) から、開始の試行をやり直すまでの
-// 間隔 (ミリ秒)。バックグラウンドで開始できなかった場合、
-// タイマーの tick や回線イベントのたびに、この間隔を空けて
-// ウォッチドッグを武装し直す (App.vue の retryGivenUpStart)。
-export const START_RESUME_DELAY_MS = 20_000;
 
 export function createStartWatchdog({
   retryDelayMs = START_RETRY_DELAY_MS,
