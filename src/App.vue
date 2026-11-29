@@ -102,6 +102,7 @@ import { withTimeout } from './lib/retry.js';
 import { createScrollRestorer } from './lib/scrollRestore.js';
 import { formatPublishedAt } from './lib/format.js';
 import { splitLinkifiedText } from './lib/linkify.js';
+import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
 import {
   buildQueue,
   clampSeek,
@@ -3395,6 +3396,27 @@ window.addEventListener('pagehide', () => {
   closeLocalDb();
 });
 
+// 新しい版が配信されていたら知らせる。ホーム画面のアプリでは
+// 開いた時点の JS が保持され続けるため、起動時と前面復帰の
+// ときに、間隔を空けて配信中の HTML と見比べる (versionCheck)。
+const updateAvailable = ref(false);
+let lastVersionCheckAt = 0;
+const VERSION_CHECK_INTERVAL_MS = 5 * 60_000;
+
+async function maybeCheckForNewVersion() {
+  if (updateAvailable.value) return;
+  const now = Date.now();
+  if (now - lastVersionCheckAt < VERSION_CHECK_INTERVAL_MS) return;
+  lastVersionCheckAt = now;
+  if (await detectNewVersion()) updateAvailable.value = true;
+}
+
+// その場で最新版へ読み直す。クエリに時刻を付けて遷移し、
+// キャッシュに残った古い HTML を確実に避ける。
+function applyAppUpdate() {
+  window.location.replace(buildReloadUrl());
+}
+
 // しばらく離れて戻ってきたら、裏で背景更新する (復帰直後の
 // ネットワーク失敗をユーザーの操作ではなく背景更新側で受けるため)。
 let hiddenAt = 0;
@@ -3408,6 +3430,7 @@ document.addEventListener('visibilitychange', () => {
   // タイミングで進行・再開する (背景更新の条件とは独立に、
   // 復帰のたびに見る)。
   recoverPlaybackOnForeground();
+  maybeCheckForNewVersion();
   if (session.value && view.value === 'timeline' && hiddenAt && Date.now() - hiddenAt > 60_000) {
     hiddenAt = 0;
     refreshInBackground();
@@ -3415,6 +3438,7 @@ document.addEventListener('visibilitychange', () => {
 });
 
 onMounted(async () => {
+  maybeCheckForNewVersion();
   // Web フォントの読み込みで要約の行数やチップの折り返しが変わるため、確定後に測り直す。
   if (document.fonts && document.fonts.ready) {
     document.fonts.ready.then(() => {
@@ -3442,6 +3466,10 @@ onMounted(async () => {
 
 <template>
   <div>
+    <div v-if="updateAvailable" class="update-bar" role="status">
+      <span>新しい版があります</span>
+      <button type="button" class="update-bar-button" @click="applyAppUpdate">更新</button>
+    </div>
     <nav class="site-nav">
       <a class="brand" :href="topUrl" aria-label="トップへ移動" @click="onBrandClick">
         <span class="brand-mark">読</span>
@@ -4019,6 +4047,16 @@ onMounted(async () => {
               </div>
             </template>
             <p v-if="shareError" class="error">{{ shareError }}</p>
+          </section>
+
+          <!-- 新版の通知バーが出ていないときの逃げ道。バナーの
+               「更新」と同じ読み直しを行う。 -->
+          <section class="panel app-update-panel">
+            <h2 class="feed-form-title">アプリの更新</h2>
+            <p class="hint">新しい版が配信されていても、開いたままの画面は切り替わりません。最新版に更新すると、いま開いているページをそのまま読み直します。</p>
+            <div class="feed-actions">
+              <button class="ghost" type="button" @click="applyAppUpdate">アプリを最新版に更新</button>
+            </div>
           </section>
 
         </template>

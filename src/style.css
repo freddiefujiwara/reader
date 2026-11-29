@@ -394,6 +394,30 @@ button.ghost.active {
   margin: 0 0 16px;
 }
 
+/* 新しい版が配信されたときの通知バー。画面の一番上に細く出す。 */
+.update-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  padding: 8px 16px;
+  background: var(--surface-elevated);
+  color: var(--link-active);
+  font-weight: 700;
+  font-size: 0.9rem;
+}
+
+.update-bar-button {
+  border: 1px solid var(--link);
+  background: var(--link);
+  color: #fff;
+  border-radius: 999px;
+  padding: 4px 16px;
+  font: inherit;
+  font-size: 0.85rem;
+  cursor: pointer;
+}
+
 .signin-box {
   display: flex;
   flex-direction: column;
