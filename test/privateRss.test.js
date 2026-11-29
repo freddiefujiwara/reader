@@ -1,5 +1,8 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { openPrivateRss, privateRssEndpoint, readPrivateRss } from '../src/lib/privateRss.js';
+import {
+  clearPrivateSession, loadPrivateSession, openPrivateRss, privateRssEndpoint,
+  readPrivateRss, savePrivateSession,
+} from '../src/lib/privateRss.js';
 const api = 'https://script.google.com/macros/s/STAGE_FIXTURE/exec';
 const env = { VITE_STAGING: '1', VITE_PRIVATE_RSS_STAGING_API: api };
 afterEach(vi.unstubAllGlobals);
@@ -39,4 +42,25 @@ it('stops before requesting feeds for a shared session', async () => {
   vi.stubGlobal('fetch', fetcher);
   await expect(openPrivateRss('fixture', api)).rejects.toThrow('private_rss_auth');
   expect(fetcher).toHaveBeenCalledTimes(1);
+});
+it('persists only the private token and expiry, separated per environment', () => {
+  const store = new Map();
+  const storage = {
+    getItem: (k) => (store.has(k) ? store.get(k) : null),
+    setItem: (k, v) => store.set(k, String(v)),
+    removeItem: (k) => store.delete(k),
+  };
+  savePrivateSession({ token: 'tok-fixture', expires: 4102444800000 }, storage, {});
+  expect(loadPrivateSession(storage, {})).toEqual({ token: 'tok-fixture', expires: 4102444800000 });
+  expect(store.get('reader:private-session:v1')).not.toContain('mail');
+  // ステージングは別キーで、混ざらない。
+  expect(loadPrivateSession(storage, { VITE_STAGING: '1' })).toBeNull();
+  savePrivateSession({ token: 'tok-stage', expires: 4102444800000 }, storage, { VITE_STAGING: '1' });
+  expect(loadPrivateSession(storage, { VITE_STAGING: '1' }).token).toBe('tok-stage');
+  expect(loadPrivateSession(storage, {}).token).toBe('tok-fixture');
+  // 期限切れは読み出し時に捨てる。
+  savePrivateSession({ token: 'tok-old', expires: 1000 }, storage, {});
+  expect(loadPrivateSession(storage, {}, 2000)).toBeNull();
+  clearPrivateSession(storage, { VITE_STAGING: '1' });
+  expect(loadPrivateSession(storage, { VITE_STAGING: '1' })).toBeNull();
 });

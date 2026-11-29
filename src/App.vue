@@ -1,7 +1,10 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { API_URL, GOOGLE_CLIENT_ID } from './config.js';
-import { openPrivateRss, privateRssEndpoint, readPrivateRss } from './lib/privateRss.js';
+import {
+  clearPrivateSession, listPrivateRss, loadPrivateSession, openPrivateRss,
+  privateRssEndpoint, readPrivateRss, savePrivateSession,
+} from './lib/privateRss.js';
 import {
   isPrivateFeedId,
   privateFeedRecord,
@@ -270,7 +273,6 @@ const isOwner = computed(() => session.value?.role === 'owner');
 // 同じローカル DB で、本人セッションのときだけ表示し、ログアウトや
 // セッション切れではローカルからも消す。
 const privateRssApi = privateRssEndpoint(import.meta.env, API_URL);
-const privateRssOptIn = ref(false);
 let privateRssSession = null;
 let privateRssEpoch = 0;
 let privateRssTimer;
@@ -278,7 +280,23 @@ function clearPrivateRss() {
   privateRssEpoch++;
   privateRssSession = null;
   clearTimeout(privateRssTimer);
+  clearPrivateSession();
   void removePrivateFeedsFromLocal();
+}
+
+// 端末に残っている非公開セッションを復元する (起動時に本人
+// セッションがある場合)。トークンと有効期限だけから戻し、
+// フィード一覧は取り込み時にあらためて取得する。
+function restorePrivateRssSession() {
+  if (!privateRssApi || !isOwner.value || privateRssSession) return;
+  const stored = loadPrivateSession();
+  if (!stored) return;
+  privateRssSession = { token: stored.token, expires: stored.expires, feeds: null };
+  if (stored.expires) {
+    privateRssTimer = setTimeout(
+      clearPrivateRss, Math.min(stored.expires - Date.now(), 2147483647),
+    );
+  }
 }
 
 // ローカルの非公開フィードとその記事を端末から消す (ログアウト・
@@ -310,7 +328,18 @@ async function syncPrivateFeeds() {
   if (privateRssSession.expires <= Date.now()) { clearPrivateRss(); return; }
   const epoch = privateRssEpoch;
   const session = privateRssSession;
-  const records = (Array.isArray(session.feeds) ? session.feeds : [])
+  if (!Array.isArray(session.feeds)) {
+    // 復元したセッションはフィード一覧を持っていないため、ここで
+    // 取得する。失敗したらセッションごと破棄する (失効扱い)。
+    try {
+      session.feeds = await listPrivateRss(session.token, privateRssApi);
+    } catch {
+      clearPrivateRss();
+      return;
+    }
+    if (epoch !== privateRssEpoch) return;
+  }
+  const records = session.feeds
     .map(privateFeedRecord)
     .filter(Boolean);
   if (!records.length) return;
@@ -331,13 +360,13 @@ async function syncPrivateFeeds() {
   }
 }
 watch(() => session.value?.token, clearPrivateRss, { flush: 'sync' });
-onUnmounted(clearPrivateRss);
 async function openPrivateRssSession(credential) {
   const epoch = privateRssEpoch;
   try {
     const result = await openPrivateRss(credential, privateRssApi);
     if (epoch !== privateRssEpoch || !isOwner.value) return;
     privateRssSession = result;
+    savePrivateSession(result);
     privateRssTimer = setTimeout(clearPrivateRss, Math.min(result.expires - Date.now(), 2147483647));
     await syncPrivateFeeds();
     if (epoch === privateRssEpoch) await reloadLocal();
@@ -3314,8 +3343,7 @@ async function onCredential(response) {
   try {
     const data = await exchangeSession(response.credential);
     adoptSession(data);
-    if (privateRssApi && privateRssOptIn.value && isOwner.value) {
-      privateRssOptIn.value = false;
+    if (privateRssApi && isOwner.value) {
       void openPrivateRssSession(response.credential);
     }
     state.value = createListState();
@@ -3413,7 +3441,6 @@ onUnmounted(() => {
 // その接続と競合して固まることがある (再生中に管理画面から
 // ヘッダーのタイトルで開き直すと再現した)。
 window.addEventListener('pagehide', () => {
-  clearPrivateRss();
   // 視聴ログ: ページを離れる前に、貯まっている分を送る (best effort)。
   // 再生中のまま離れた場合は、ここまでの再生時間も確定する。
   flushPlayListen();
@@ -3456,6 +3483,7 @@ onMounted(async () => {
   const shared = await tryShareFromHash();
   booting.value = false;
   if (shared || session.value) {
+    if (!shared) restorePrivateRssSession();
     await initTimeline();
   } else {
     loading.value = false;
@@ -3503,9 +3531,6 @@ onMounted(async () => {
           <p v-if="booting || signingIn" class="hint"><span class="spinner"></span>読み込んでいます…</p>
           <p v-else class="hint">Googleログインが必要です。許可されたアカウントでサインインしてください。</p>
           <p v-if="googleScriptError" class="error">Googleログインスクリプトの読み込みに失敗しました。広告ブロック等を解除して再読み込みしてください。</p>
-          <label v-if="privateRssApi && !booting && !signingIn" class="hint">
-            <input v-model="privateRssOptIn" type="checkbox"> 非公開フィードも確認する
-          </label>
           <div v-show="!booting && !signingIn" ref="signinEl"></div>
         </section>
       </template>
