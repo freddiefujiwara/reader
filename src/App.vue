@@ -15,6 +15,7 @@ import {
   revokeShareLink,
   saveFeed,
   setStar,
+  setStarSettings,
 } from './lib/api.js';
 import { buildShareUrl, formatShareExpiry } from './lib/shareLink.js';
 import { formatFeedUsage } from './lib/feedStats.js';
@@ -37,9 +38,11 @@ import {
   youtubeChannelIdFromUrl,
   youtubePlaylistIdFromUrl,
   effectiveStarMode,
+  normalizeStarSettings,
   suggestedSettingsForUrl,
   STAR_DEFAULT_COUNT,
   STAR_DEFAULT_MIN_SEC,
+  STAR_SETTINGS_DEFAULT,
 } from './lib/feedAdmin.js';
 import { clearSession, loadSession, saveSession } from './lib/session.js';
 import {
@@ -220,6 +223,27 @@ const shareSaving = ref(false);
 const shareError = ref('');
 const shareConfirm = ref(''); // '' | 'issue' | 'revoke'
 const shareCopied = ref(false);
+// スター選定の全体設定 (既定ルール)。正本はサーバーで、list /
+// listFeeds 応答の star_settings から取り込む。個別設定の無い
+// フィードはこのルールに従う。
+const starSettings = ref({ ...STAR_SETTINGS_DEFAULT });
+const starSettingsForm = ref({ ...STAR_SETTINGS_DEFAULT });
+const starSettingsSaving = ref(false);
+const starSettingsError = ref('');
+const starSettingsSaved = ref(false);
+const starSettingsDirty = computed(() => {
+  const a = normalizeStarSettings(starSettingsForm.value);
+  const b = starSettings.value;
+  return a.mode !== b.mode || a.count !== b.count || a.minSec !== b.minSec;
+});
+// 全体設定の表示用ラベル (フィードフォームの「全体設定に従う」の
+// 説明と、全体設定フォームの現在値表示に使う)。
+const starSettingsLabel = computed(() => {
+  const s = starSettings.value;
+  if (s.mode === 'none') return 'なし';
+  if (s.mode === 'all') return '全件';
+  return `新しい順・${s.count}本・${s.minSec}秒未満は数えない`;
+});
 // 記事カードの「リンクをコピー」のフィードバック先 (記事ID)。
 // 一定時間で自動的に戻す。
 const copiedArticleId = ref('');
@@ -244,8 +268,8 @@ const formScroll = createScrollRestorer(window);
 // 非活性の条件は編集フォームだけに効かせる。
 const formDirty = computed(() => isFeedFormDirty(formBase.value, form.value));
 
-// フォームのスター選定の実効モード (フォームの値は常に具体値)。
-// 本数・下限の入力欄は、実効モードが「新しい順」のときだけ出す。
+// フォームのスター選定の個別モード ('' = 全体設定に従う)。
+// 本数・下限の入力欄は、個別モードが「新しい順」のときだけ出す。
 const formStarMode = computed(() => effectiveStarMode(form.value));
 
 // 追加フォームで利用者が触った設定項目。URL が YouTube と分かった
@@ -782,6 +806,8 @@ async function refreshOnce() {
       // 一覧の欠落は「購読が0件」とは別。端末の一覧で更新を続ける。
       if (!Array.isArray(payload?.feeds)) throw new Error('Invalid feed list');
       feeds = payload.feeds;
+      // スター選定の全体設定も取り込む (管理画面の表示・フォーム用)。
+      if (payload.star_settings) starSettings.value = normalizeStarSettings(payload.star_settings);
       if (needImport) importPayload = payload;
       if (Array.isArray(payload.articles)) starRows = payload.articles;
       listOk = true;
@@ -2688,11 +2714,40 @@ async function loadFeeds() {
   try {
     const payload = await listFeeds(session.value.token);
     mgmtFeeds.value = Array.isArray(payload.feeds) ? payload.feeds : [];
+    // 全体設定フォームの初期値はサーバーの現在値で揃える。
+    if (payload.star_settings) {
+      starSettings.value = normalizeStarSettings(payload.star_settings);
+      starSettingsForm.value = { ...starSettings.value };
+      starSettingsSaved.value = false;
+      starSettingsError.value = '';
+    }
     mgmtError.value = '';
   } catch (e) {
     if (!expireIfUnauthorized(e)) mgmtError.value = `フィードを読み込めませんでした（${e.message}）。時間をおいて開き直してください。`;
   } finally {
     mgmtLoading.value = false;
+  }
+}
+
+/* ---- スター選定の全体設定 (管理画面) ---- */
+
+async function onSaveStarSettings() {
+  if (starSettingsSaving.value || !session.value) return;
+  starSettingsSaving.value = true;
+  starSettingsError.value = '';
+  starSettingsSaved.value = false;
+  try {
+    const payload = await setStarSettings(session.value.token, normalizeStarSettings(starSettingsForm.value));
+    const saved = normalizeStarSettings(payload.star_settings);
+    starSettings.value = saved;
+    starSettingsForm.value = { ...saved };
+    starSettingsSaved.value = true;
+    // 実効スターはサーバー側で計算されるため、背景更新で取り直す。
+    refreshInBackground();
+  } catch (e) {
+    if (!expireIfUnauthorized(e)) starSettingsError.value = `全体設定を保存できませんでした（${e.message}）。`;
+  } finally {
+    starSettingsSaving.value = false;
   }
 }
 
@@ -3660,11 +3715,13 @@ onMounted(async () => {
             <div v-if="youtubeChannelIdFromUrl(form.url) || youtubePlaylistIdFromUrl(form.url)" class="field">
               <label for="feed-star-mode">スター選定（再生対象）</label>
               <select id="feed-star-mode" v-model="form.starMode" @change="markFormTouched('starMode')">
+                <option value="">全体設定に従う</option>
                 <option value="none">なし</option>
                 <option value="recent">新しい順</option>
                 <option value="all">全件</option>
               </select>
-              <p class="field-note">自動でスターが付く動画の選び方です。手動で付け外ししたスターは、この設定より優先されます。</p>
+              <p class="field-note">自動でスターが付く動画の選び方です。「全体設定に従う」を選ぶと、このフィードの個別設定は消えます。手動で付け外ししたスターは、この設定より優先されます。</p>
+              <p v-if="form.starMode === ''" class="field-note">現在の全体設定: {{ starSettingsLabel }}</p>
             </div>
             <div v-if="(youtubeChannelIdFromUrl(form.url) || youtubePlaylistIdFromUrl(form.url)) && formStarMode === 'recent'" class="field">
               <label for="feed-star-count">本数（新しい順）</label>
@@ -3806,6 +3863,51 @@ onMounted(async () => {
             </article>
             </template>
           </template>
+
+          <!-- スター選定の全体設定 (既定ルール)。個別設定の無い
+               フィードはこのルールに従う。 -->
+          <section class="panel star-settings-panel">
+            <h2 class="feed-form-title">スター選定（全体設定）</h2>
+            <p class="hint">個別設定のないフィードに適用される既定のルールです。フィードに個別設定がある場合は、そちらが優先されます。現在の設定: {{ starSettingsLabel }}</p>
+            <div class="field">
+              <label for="star-global-mode">スター選定</label>
+              <select id="star-global-mode" v-model="starSettingsForm.mode">
+                <option value="none">なし</option>
+                <option value="recent">新しい順</option>
+                <option value="all">全件</option>
+              </select>
+            </div>
+            <div v-if="starSettingsForm.mode === 'recent'" class="field">
+              <label for="star-global-count">本数（新しい順）</label>
+              <input
+                id="star-global-count"
+                v-model="starSettingsForm.count"
+                type="number"
+                min="1"
+                max="20"
+                inputmode="numeric"
+              />
+            </div>
+            <div v-if="starSettingsForm.mode === 'recent'" class="field">
+              <label for="star-global-min-sec">短尺除外の下限（秒）</label>
+              <input
+                id="star-global-min-sec"
+                v-model="starSettingsForm.minSec"
+                type="number"
+                min="0"
+                max="86400"
+                inputmode="numeric"
+              />
+              <p class="field-note">これより短いと分かっている動画は本数に数えません。0で除外なしになります。</p>
+            </div>
+            <p v-if="starSettingsError" class="error">{{ starSettingsError }}</p>
+            <p v-if="starSettingsSaved" class="hint">保存しました。</p>
+            <div class="feed-actions">
+              <button class="primary" type="button" :disabled="starSettingsSaving || !starSettingsDirty" @click="onSaveStarSettings">
+                {{ starSettingsSaving ? '保存中...' : '保存' }}
+              </button>
+            </div>
+          </section>
 
           <!-- 共有リンク (マジックリンク) は管理画面の最下部に置く。
                サーバーはトークンのハッシュしか持たないため、平文の

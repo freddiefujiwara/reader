@@ -55,8 +55,9 @@ vi.mock('../src/lib/api.js', () => ({
   deleteFeed: vi.fn(async () => ({ ok: true })),
   exchangeSession: vi.fn(async () => ({ ok: true })),
   exchangeShare: vi.fn(async () => ({ ok: true })),
-  listArticles: vi.fn(async () => ({ ok: true, feeds: FEEDS, articles: [] })),
-  listFeeds: vi.fn(async () => ({ ok: true, feeds: FEEDS })),
+  listArticles: vi.fn(async () => ({ ok: true, feeds: FEEDS, articles: [], star_settings: { mode: 'recent', count: 3, minSec: 90 } })),
+  listFeeds: vi.fn(async () => ({ ok: true, feeds: FEEDS, star_settings: { mode: 'recent', count: 3, minSec: 90 } })),
+  setStarSettings: vi.fn(async (token, settings) => ({ ok: true, star_settings: settings })),
   getShareLinkStatus: vi.fn(async () => ({ ok: true, active: false, expiresAt: null })),
   getFeedStats: vi.fn(async () => ({ ok: true, stats: {} })),
   issueShareLink: vi.fn(async () => ({ ok: true, token: 'dummy-share-token', expiresAt: '2026-12-16T05:47:00.000Z' })),
@@ -73,7 +74,7 @@ vi.mock('../src/lib/feedFetch.js', () => ({
 }));
 
 import App from '../src/App.vue';
-import { saveFeed, listFeeds, listArticles, reorderFeeds, getFeedStats, deleteFeed } from '../src/lib/api.js';
+import { saveFeed, listFeeds, listArticles, reorderFeeds, getFeedStats, deleteFeed, setStarSettings } from '../src/lib/api.js';
 import { fetchFeedXml } from '../src/lib/feedFetch.js';
 
 const scrollCalls = [];
@@ -835,9 +836,10 @@ describe('管理画面の YouTube チャンネル URL 追加', () => {
       category: '',
       sortDirection: 'desc',
       syncDeletes: false,
-      starMode: 'recent',
-      starCount: 3,
-      starMinSec: 90,
+      // スター選定は個別設定を持たない (全体設定に従う)
+      starMode: '',
+      starCount: null,
+      starMinSec: null,
       pastGuard: 'skip',
       pruneExempt: 'off',
     });
@@ -946,9 +948,10 @@ describe('管理画面の YouTube プレイリストフィード', () => {
       category: '',
       sortDirection: 'desc',
       syncDeletes: false,
-      starMode: 'all',
-      starCount: 3,
-      starMinSec: 90,
+      // スター選定は個別設定を持たない (全体設定に従う)
+      starMode: '',
+      starCount: null,
+      starMinSec: null,
       pastGuard: 'read',
       pruneExempt: 'on',
     });
@@ -1246,5 +1249,46 @@ describe('管理画面のスクロール位置の復元', () => {
     expect(el.querySelector('.view-tabs')).toBeTruthy();
     expect(scrollToCalls.slice(scrollCountBefore)).toEqual([{ top: 0 }]);
     expect(scrollToCalls.some((c) => c.top === 480)).toBe(false);
+  });
+});
+
+describe('管理画面のスター選定の全体設定', () => {
+  it('全体設定フォームが現在値で開き、変更すると setStarSettings で保存される', async () => {
+    await mountAdmin();
+    expect(errors).toEqual([]);
+    const panel = el.querySelector('.star-settings-panel');
+    expect(panel, '全体設定のパネルが出る').toBeTruthy();
+    const mode = panel.querySelector('#star-global-mode');
+    expect(mode.value).toBe('recent');
+    const count = panel.querySelector('#star-global-count');
+    expect(count, 'recent では本数欄が出る').toBeTruthy();
+    expect(String(count.value)).toBe('3');
+    // 未変更の間は保存ボタンは押せない。
+    const saveButton = findButton(panel, '保存');
+    expect(saveButton.disabled).toBe(true);
+    count.value = '5';
+    count.dispatchEvent(new window.Event('input', { bubbles: true }));
+    await flush();
+    expect(saveButton.disabled).toBe(false);
+    saveButton.click();
+    await flush();
+    await flush();
+    expect(errors).toEqual([]);
+    expect(setStarSettings).toHaveBeenCalledTimes(1);
+    expect(setStarSettings).toHaveBeenCalledWith('tok', { mode: 'recent', count: 5, minSec: 90 });
+    expect(panel.textContent).toContain('保存しました');
+  });
+
+  it('フィード編集フォームのスター選定には「全体設定に従う」がある', async () => {
+    await mountAdmin();
+    const form = await openEdit(1);
+    expect(errors).toEqual([]);
+    const select = form.querySelector('#feed-star-mode');
+    expect(select, 'スター選定のセレクトが出る').toBeTruthy();
+    const labels = [...select.querySelectorAll('option')].map((o) => o.textContent.trim());
+    expect(labels).toContain('全体設定に従う');
+    // 個別設定の無いフィードは「全体設定に従う」が初期値で、本数欄は出ない。
+    expect(select.value).toBe('');
+    expect(form.querySelector('#feed-star-count')).toBeNull();
   });
 });

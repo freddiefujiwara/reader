@@ -72,25 +72,64 @@ export function normalizePruneExempt(value) {
 export const STAR_DEFAULT_COUNT = 3;
 export const STAR_DEFAULT_MIN_SEC = 90;
 
-// 実効モード: 保存値だけで決める。未指定は 'none' (種別ごとの
-// 既定は持たない)。
+// スター選定の全体設定 (既定ルール)。正本はサーバー (reader-gas の
+// settings) で、list 応答の star_settings で配られる。これは
+// 未受信時のフォールバック。
+export const STAR_SETTINGS_DEFAULT = { mode: 'recent', count: STAR_DEFAULT_COUNT, minSec: STAR_DEFAULT_MIN_SEC };
+
+// 全体設定の正規化: { mode, count, minSec } の形に寄せる。
+// サーバー側 (reader-gas の normalizeStarSettings) と同じ規則
+// (モード不正・未指定は 'recent'、本数は 1〜20・下限は 0〜86400
+// へクランプ、数値として読めない項目は既定値)。
+export function normalizeStarSettings(input) {
+  const src = input && typeof input === 'object' ? input : {};
+  const mode = normalizeStarMode(src.mode) || STAR_SETTINGS_DEFAULT.mode;
+  const toNum = (v) => (v === null || v === undefined || v === '' ? NaN : Number(v));
+  let count = toNum(src.count);
+  count = Number.isFinite(count) ? Math.floor(count) : STAR_SETTINGS_DEFAULT.count;
+  count = Math.min(20, Math.max(1, count));
+  let minSec = toNum(src.minSec);
+  minSec = Number.isFinite(minSec) ? Math.floor(minSec) : STAR_SETTINGS_DEFAULT.minSec;
+  minSec = Math.min(86400, Math.max(0, minSec));
+  return { mode, count, minSec };
+}
+
+// 実効ルール: フィードに個別設定 (starMode) があればそれを優先し、
+// 無ければ全体設定に従う。個別設定の中で本数・下限が未指定の項目は
+// 全体設定の値を使う。サーバー側 (reader-gas の effectiveStarRule)
+// と同じ規則 (クライアント側のミラー)。
+export function effectiveStarRule(feed, starSettings) {
+  const global = normalizeStarSettings(starSettings);
+  const mode = normalizeStarMode(feed?.starMode);
+  if (!mode) return global;
+  return {
+    mode,
+    count: normalizeStarCount(feed?.starCount) ?? global.count,
+    minSec: normalizeStarMinSec(feed?.starMinSec) ?? global.minSec,
+  };
+}
+
+// フィードの個別設定としての実効モード (フォーム表示用)。
+// 個別設定が無ければ '' (= 全体設定に従う)。
 export function effectiveStarMode(feed) {
-  return normalizeStarMode(feed?.starMode) || 'none';
+  return normalizeStarMode(feed?.starMode);
 }
 
 // 新規追加フォームの初期値の提案 (URL の種別から)。「自動」という
 // 状態は持たず、フォームに表示される具体値として入れる。保存され
 // ればそのまま設定になる。利用者が触った項目には適用しない
 // (適用範囲の管理は App.vue 側)。
+// スター選定は提案しない: 新規フィードは個別設定を持たず、全体
+// 設定に従うのが既定のため、starMode は常に '' (全体設定に従う)。
 export function suggestedSettingsForUrl(url) {
-  const base = { starCount: STAR_DEFAULT_COUNT, starMinSec: STAR_DEFAULT_MIN_SEC };
+  const base = { starMode: '', starCount: STAR_DEFAULT_COUNT, starMinSec: STAR_DEFAULT_MIN_SEC };
   if (youtubePlaylistIdFromUrl(url)) {
-    return { ...base, starMode: 'all', pastGuard: 'read', pruneExempt: 'on' };
+    return { ...base, pastGuard: 'read', pruneExempt: 'on' };
   }
   if (youtubeChannelIdFromUrl(url)) {
-    return { ...base, starMode: 'recent', pastGuard: 'read', pruneExempt: 'on' };
+    return { ...base, pastGuard: 'read', pruneExempt: 'on' };
   }
-  return { ...base, starMode: 'recent', pastGuard: 'skip', pruneExempt: 'off' };
+  return { ...base, pastGuard: 'skip', pruneExempt: 'off' };
 }
 
 // 新規追加フォームの初期値。扱うのは URL とジャンルと並び順と
@@ -101,7 +140,8 @@ export function suggestedSettingsForUrl(url) {
 export function createFeedForm() {
   return {
     url: '', category: '', sortDirection: 'desc', syncDeletes: false,
-    starMode: 'recent', starCount: STAR_DEFAULT_COUNT, starMinSec: STAR_DEFAULT_MIN_SEC,
+    // スター選定は個別設定なし (全体設定に従う) から始める。
+    starMode: '', starCount: STAR_DEFAULT_COUNT, starMinSec: STAR_DEFAULT_MIN_SEC,
     pastGuard: 'skip', pruneExempt: 'off',
   };
 }
@@ -109,8 +149,9 @@ export function createFeedForm() {
 // 編集フォーム初期値。ID と URL は表示専用 (変更できない)、
 // タイトルとジャンルと並び順と削除同期とスター選定と過去分ガードと
 // ローカル掃除の対象外が編集対象。
-// 設定項目は「自動」を持たないため、未指定の項目は一律の初期値で
-// 埋めて表示する (保存すれば、その値がそのまま設定になる)。
+// スター選定は「全体設定に従う」('') を値として持つため、未指定は
+// '' のまま表示する。本数・下限は個別設定があるときだけ意味を
+// 持つが、表示用に未指定は一律の初期値で埋める。
 export function feedFormFromFeed(feed) {
   return {
     id: feed?.id || '',
@@ -119,7 +160,7 @@ export function feedFormFromFeed(feed) {
     category: feed?.category || '',
     sortDirection: normalizeSortDirection(feed?.sortDirection),
     syncDeletes: normalizeSyncDeletes(feed?.syncDeletes),
-    starMode: normalizeStarMode(feed?.starMode) || 'recent',
+    starMode: normalizeStarMode(feed?.starMode),
     starCount: normalizeStarCount(feed?.starCount) ?? STAR_DEFAULT_COUNT,
     starMinSec: normalizeStarMinSec(feed?.starMinSec) ?? STAR_DEFAULT_MIN_SEC,
     pastGuard: normalizePastGuard(feed?.pastGuard) || 'skip',
@@ -301,13 +342,18 @@ export function resolveFeedAddForm(form, { xml = '' } = {}) {
 // 編集 (base あり): ID / タイトル / URL は元のフィードのまま、
 // ジャンルと並び順と削除同期だけをフォームから反映する。
 export function buildSaveFeedPayload(form, base = null) {
-  // スター選定は常に全項目を送る (未指定はモード ''・数値 null)。
-  // サーバーは「キーがあれば使う」ため、クリアもこの形で伝わる。
-  const star = {
-    starMode: normalizeStarMode(form?.starMode),
-    starCount: normalizeStarCount(form?.starCount),
-    starMinSec: normalizeStarMinSec(form?.starMinSec),
-  };
+  // スター選定は常に全項目を送る。モードが '' (全体設定に従う) の
+  // ときは本数・下限も null にし、3列ともクリアされる形にする。
+  // モードがあるときは未指定の数値を null で送る。サーバーは
+  // 「キーがあれば使う」ため、クリアもこの形で伝わる。
+  const starMode = normalizeStarMode(form?.starMode);
+  const star = starMode
+    ? {
+      starMode,
+      starCount: normalizeStarCount(form?.starCount),
+      starMinSec: normalizeStarMinSec(form?.starMinSec),
+    }
+    : { starMode: '', starCount: null, starMinSec: null };
   // 過去分ガードも常に送る (未指定は '')。スター選定と同じく、
   // クリアもこの形で伝わる。
   const pastGuard = normalizePastGuard(form?.pastGuard);
@@ -355,9 +401,11 @@ export function isFeedFormDirty(original, form) {
   // 設定項目は、フォーム初期値 (feedFormFromFeed) と同じ一律の埋め方で
   // 両辺をそろえてから比べる (未指定の元フィードと、初期値で埋めた
   // フォームが「変更あり」にならないように)。
-  const starModeOf = (o) => normalizeStarMode(o?.starMode) || 'recent';
-  const starCountOf = (o) => normalizeStarCount(o?.starCount) ?? STAR_DEFAULT_COUNT;
-  const starMinSecOf = (o) => normalizeStarMinSec(o?.starMinSec) ?? STAR_DEFAULT_MIN_SEC;
+  const starModeOf = (o) => normalizeStarMode(o?.starMode);
+  // 本数・下限はモード (個別設定) があるときだけ比べる。全体設定に
+  // 従う (モード '') 間は、表示用に埋めた値の差を変更に数えない。
+  const starCountOf = (o) => (starModeOf(o) ? (normalizeStarCount(o?.starCount) ?? STAR_DEFAULT_COUNT) : null);
+  const starMinSecOf = (o) => (starModeOf(o) ? (normalizeStarMinSec(o?.starMinSec) ?? STAR_DEFAULT_MIN_SEC) : null);
   const pastGuardOf = (o) => normalizePastGuard(o?.pastGuard) || 'skip';
   const pruneExemptOf = (o) => normalizePruneExempt(o?.pruneExempt) || 'off';
   return (
