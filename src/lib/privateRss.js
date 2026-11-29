@@ -1,9 +1,9 @@
-// Private-feed preview has its own staging API and an in-memory Reader session.
+// Private feeds use a dedicated API endpoint per environment and an in-memory Reader session.
 import { postJson } from './api.js';
 
 export function privateRssEndpoint(env, regularApiUrl) {
-  const endpoint = env?.VITE_PRIVATE_RSS_STAGING_API;
-  return env?.VITE_STAGING === '1' && typeof endpoint === 'string' &&
+  const endpoint = env?.VITE_STAGING === '1' ? env?.VITE_PRIVATE_RSS_STAGING_API : env?.VITE_PRIVATE_RSS_API;
+  return typeof endpoint === 'string' &&
     /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(endpoint) &&
     endpoint !== regularApiUrl ? endpoint : '';
 }
