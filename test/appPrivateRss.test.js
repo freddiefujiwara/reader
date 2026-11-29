@@ -65,6 +65,17 @@ function installGoogle() {
   };
 }
 
+function defaultPrivateImpl() {
+  return async (body, opts) => {
+    expect(opts.apiUrl).toBe(stage);
+    if (body.action === 'exchange_session') return { ok: true, role: 'owner',
+      sessionToken: 'synthetic-private-session', expiresAt: '2099-01-01T00:00:00Z' };
+    if (body.action === 'private_rss_list') return { ok: true, feeds: [{ id: 'mock-rss', title: '架空のフィード' }] };
+    if (body.action === 'private_rss_read') return { ok: true, items: [fixtureRow] };
+    throw new Error('unexpected private request');
+  };
+}
+
 beforeEach(() => {
   errors = [];
   vi.stubEnv('VITE_STAGING', '1');
@@ -79,14 +90,7 @@ beforeEach(() => {
   vi.clearAllMocks();
   exchangeSession.mockResolvedValue({ ok: true, sessionToken: 'regular-owner', role: 'owner' });
   exchangeShare.mockResolvedValue({ ok: true, sessionToken: 'regular-shared', role: 'readonly' });
-  postJson.mockImplementation(async (body, opts) => {
-    expect(opts.apiUrl).toBe(stage);
-    if (body.action === 'exchange_session') return { ok: true, role: 'owner',
-      sessionToken: 'synthetic-private-session', expiresAt: '2099-01-01T00:00:00Z' };
-    if (body.action === 'private_rss_list') return { ok: true, feeds: [{ id: 'mock-rss', title: '架空のフィード' }] };
-    if (body.action === 'private_rss_read') return { ok: true, items: [fixtureRow] };
-    throw new Error('unexpected private request');
-  });
+  postJson.mockImplementation(defaultPrivateImpl());
 });
 
 afterEach(async () => {
@@ -101,9 +105,14 @@ afterEach(async () => {
 
 
 const button = name => [...el.querySelectorAll('button')].find(b => b.textContent.trim() === name);
-const privatePanel = () => Array.from(el.querySelectorAll('section')).find(p => p.querySelector('h2')?.textContent === '非公開フィード');
+const articleCards = () => [...el.querySelectorAll('article.article-card')];
+const cardsWithTitle = title => articleCards().filter(c => c.textContent.includes(title));
+const categoryChip = name => [...el.querySelectorAll('.category-chips .chip')]
+  .find(c => c.textContent.trim() === name);
 
-async function openOwnerPreview() {
+// 本人ログイン (非公開フィードの確認にチェック) から、非公開メールが
+// 通常の記事カードとしてタイムラインに出るまで進める。
+async function openOwnerTimeline() {
   installGoogle();
   mountApp();
   await flushUntil(() => credentialCallback && el.querySelector('input[type=checkbox]'));
@@ -111,20 +120,22 @@ async function openOwnerPreview() {
   expect(optIn).not.toBeNull();
   optIn.click();
   await credentialCallback({ credential: 'fixture-id-token' });
-  await flushUntil(() => privatePanel()?.textContent.includes('架空のフィード'));
-  expect(privatePanel()?.textContent).toContain('架空のフィード');
+  await flushUntil(() => cardsWithTitle(fixtureRow.title).length === 1);
 }
 
-describe('非公開フィードの画面境界', () => {
-  it('本人の更新で同じ項目を一件表示し、共有リンクに切り替えても残さない', async () => {
-    await openOwnerPreview();
-    for (let i = 0; i < 2; i++) {
-      [...privatePanel().querySelectorAll('button')].find(b => b.textContent.trim() === '更新').click();
-      await flushRound();
-      await flushUntil(() => privatePanel()?.textContent.includes(fixtureRow.title));
-      expect(privatePanel().querySelectorAll('li')).toHaveLength(1);
-      expect(postJson.mock.calls.filter(([body]) => body.action === 'private_rss_read')).toHaveLength(i + 1);
-    }
+describe('非公開フィードの通常フィード化', () => {
+  it('個人カテゴリの通常フィードとして表示され、更新しても重複せず、共有リンクに切り替えても残らない', async () => {
+    await openOwnerTimeline();
+    // カテゴリ「個人」とフィード名が通常のチップとして出ている。
+    expect(categoryChip('個人')).not.toBeUndefined();
+    expect(el.textContent).toContain('架空のフィード');
+    expect(cardsWithTitle(fixtureRow.title)).toHaveLength(1);
+    // 更新しても同じメールは1件のまま (ID で重複排除される)。
+    button('更新').click();
+    await flushUntil(() => button('更新'));
+    await flushRound();
+    expect(cardsWithTitle(fixtureRow.title)).toHaveLength(1);
+    // 非公開セッションやメール内容は localStorage へは残さない。
     expect(Object.values(localStorage).join(' ')).not.toMatch(/synthetic-private-session|架空の非公開/);
     app.unmount();
     el.remove();
@@ -134,23 +145,31 @@ describe('非公開フィードの画面境界', () => {
     await flushUntil(() => el.querySelector('.readonly-note'));
     expect(exchangeShare).toHaveBeenCalled();
     expect(el.querySelector('.readonly-note')).not.toBeNull();
-    expect(privatePanel()).toBeUndefined();
     expect(el.textContent).not.toContain(fixtureRow.title);
+    expect(el.textContent).not.toContain('架空のフィード');
     expect(postJson).not.toHaveBeenCalled();
     expect(errors).toEqual([]);
   });
 
   it('ログアウト後に届いたフィード結果は表示しない', async () => {
-    await openOwnerPreview();
+    await openOwnerTimeline();
+    expect(cardsWithTitle(fixtureRow.title)).toHaveLength(1);
+    // 次回の非公開読み取りだけを遅延させ、更新の途中でログアウトする。
+    const fallback = defaultPrivateImpl();
     let resolveLate;
-    postJson.mockImplementationOnce(() => new Promise(resolve => { resolveLate = resolve; }));
-    [...privatePanel().querySelectorAll('button')].find(b => b.textContent.trim() === '更新').click();
+    postJson.mockImplementation(async (body, opts) => {
+      if (body.action === 'private_rss_read') {
+        return new Promise(resolve => { resolveLate = resolve; });
+      }
+      return fallback(body, opts);
+    });
+    button('更新').click();
     await flushUntil(() => resolveLate);
     expect(resolveLate).toBeTypeOf('function');
     button('ログアウト').click();
     resolveLate({ ok: true, items: [fixtureRow] });
     await flushUntil(() => el.querySelector('.signin-box'));
-    expect(privatePanel()).toBeUndefined();
+    await flushRound();
     expect(el.textContent).not.toContain(fixtureRow.title);
     expect(errors).toEqual([]);
   });
