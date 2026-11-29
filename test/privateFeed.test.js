@@ -68,7 +68,7 @@ describe('privateItemToEntry', () => {
   it('converts an item into an ingest entry keyed by guid', () => {
     expect(privateItemToEntry(item)).toEqual({
       guid: '18c123abc',
-      link: 'https://mail.google.com/mail/u/0/#inbox/18c123abc',
+      link: 'https://freddiefujiwara.com/gmail/?m=18c123abc',
       title: '件名',
       publishedAt: '2026-11-29T01:02:03.000Z',
       summary: '本文の抜粋',
@@ -77,11 +77,11 @@ describe('privateItemToEntry', () => {
     });
   });
 
-  it('falls back to the item id and the inbox link when guid is absent', () => {
+  it('falls back to the item id and the base link when guid is absent', () => {
     const entry = privateItemToEntry({ id: 'hash-id', title: '件名' });
     expect(entry.guid).toBe('hash-id');
-    expect(entry.link).toBe('https://mail.google.com/mail/u/0/#inbox');
-    expect(privateItemLink({})).toBe('https://mail.google.com/mail/u/0/#inbox');
+    expect(entry.link).toBe('https://freddiefujiwara.com/gmail/');
+    expect(privateItemLink({})).toBe('https://freddiefujiwara.com/gmail/');
   });
 
   it('drops items without any stable key', () => {

@@ -5,7 +5,7 @@
 
 export const PRIVATE_FEED_CATEGORY = '個人';
 const PRIVATE_PREFIX = 'private:';
-const GMAIL_INBOX_URL = 'https://mail.google.com/mail/u/0/#inbox';
+const GMAIL_DETAIL_URL = 'https://freddiefujiwara.com/gmail/';
 
 // 非公開フィードのソース ID から、ローカルのフィード ID を作る。
 export function privateFeedId(sourceId) {
@@ -50,7 +50,7 @@ export function privateFeedRecord(source) {
 // 受信トレイへのリンクで代替する (メール自体への直リンクは作れない)。
 export function privateItemLink(item) {
   const guid = typeof item?.guid === 'string' ? item.guid : '';
-  return guid ? `${GMAIL_INBOX_URL}/${encodeURIComponent(guid)}` : GMAIL_INBOX_URL;
+  return guid ? `${GMAIL_DETAIL_URL}?m=${encodeURIComponent(guid)}` : GMAIL_DETAIL_URL;
 }
 
 // 非公開API の item を、ingestFeedArticles が扱う entry の形へ変換
