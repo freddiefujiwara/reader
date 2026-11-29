@@ -8,6 +8,7 @@ import {
   saveFeed,
   deleteFeed,
   setStar,
+  setStarSettings,
   reorderFeeds,
   issueShareLink,
   getShareLinkStatus,
@@ -179,6 +180,12 @@ describe('フィード管理の action', () => {
   it('setStar の forbidden はそのまま投げる (readonly 用)', async () => {
     const fetcher = okFetcher({ ok: false, error: 'forbidden' });
     await expect(setStar('tok', 'article-1', true, { fetcher, apiUrl: API })).rejects.toThrow('forbidden');
+  });
+  it('setStarSettings は set_star_settings に star_settings を送る', async () => {
+    const fetcher = okFetcher({ ok: true, star_settings: { mode: 'recent', count: 5, minSec: 30 } });
+    const data = await setStarSettings('tok', { mode: 'recent', count: 5, minSec: 30 }, { fetcher, apiUrl: API });
+    expect(lastBody(fetcher)).toEqual({ action: 'set_star_settings', sessionToken: 'tok', star_settings: { mode: 'recent', count: 5, minSec: 30 } });
+    expect(data.star_settings).toEqual({ mode: 'recent', count: 5, minSec: 30 });
   });
 });
 

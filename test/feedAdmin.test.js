@@ -24,6 +24,8 @@ import {
   normalizeStarMinSec,
   suggestedSettingsForUrl,
   effectiveStarMode,
+  effectiveStarRule,
+  normalizeStarSettings,
   filterAdminFeeds,
   genreSuggestions,
   formatFeedStatus,
@@ -35,7 +37,7 @@ import {
 
 describe('createFeedForm / feedFormFromFeed', () => {
   it('追加フォームは URL とジャンルと並び順 (既定は新しい順)', () => {
-    expect(createFeedForm()).toEqual({ url: '', category: '', sortDirection: 'desc', syncDeletes: false, starMode: 'recent', starCount: 3, starMinSec: 90, pastGuard: 'skip', pruneExempt: 'off' });
+    expect(createFeedForm()).toEqual({ url: '', category: '', sortDirection: 'desc', syncDeletes: false, starMode: '', starCount: 3, starMinSec: 90, pastGuard: 'skip', pruneExempt: 'off' });
   });
   it('編集フォームは表示用の ID / タイトル / URL と、編集用のジャンルと並び順を持つ', () => {
     const feed = {
@@ -53,7 +55,7 @@ describe('createFeedForm / feedFormFromFeed', () => {
       category: 'news',
       sortDirection: 'desc',
       syncDeletes: false,
-      starMode: 'recent',
+      starMode: '',
       starCount: 3,
       starMinSec: 90,
       pastGuard: 'skip', pruneExempt: 'off',
@@ -68,7 +70,7 @@ describe('createFeedForm / feedFormFromFeed', () => {
     expect('enabled' in form).toBe(false);
   });
   it('null フィードでも空フォームになる', () => {
-    expect(feedFormFromFeed(null)).toEqual({ id: '', title: '', url: '', category: '', sortDirection: 'desc', syncDeletes: false, starMode: 'recent', starCount: 3, starMinSec: 90, pastGuard: 'skip', pruneExempt: 'off' });
+    expect(feedFormFromFeed(null)).toEqual({ id: '', title: '', url: '', category: '', sortDirection: 'desc', syncDeletes: false, starMode: '', starCount: 3, starMinSec: 90, pastGuard: 'skip', pruneExempt: 'off' });
   });
 });
 
@@ -704,25 +706,40 @@ describe('スター選定 (starMode / starCount / starMinSec) のフォームと
     expect(normalizeStarMinSec(-1)).toBe(null);
     expect(normalizeStarMinSec('90')).toBe(90);
   });
-  it('実効モードは保存値だけで決める (未指定は none、種別既定は持たない)', () => {
+  it('個別モードは保存値そのまま (未指定は \'\' = 全体設定に従う、種別既定は持たない)', () => {
     expect(effectiveStarMode({ starMode: 'all', url: 'https://www.youtube.com/channel/UCxNfaRC6MbAnwSR1Dqqv69A' })).toBe('all');
     expect(effectiveStarMode({ starMode: 'none', url: 'https://www.youtube.com/channel/UCxNfaRC6MbAnwSR1Dqqv69A' })).toBe('none');
-    expect(effectiveStarMode({ url: 'https://www.youtube.com/channel/UCxNfaRC6MbAnwSR1Dqqv69A' })).toBe('none');
-    expect(effectiveStarMode({ url: 'https://www.youtube.com/playlist?list=PLxNfaRC6MbAnwSR1Dqqv69A00' })).toBe('none');
-    expect(effectiveStarMode({})).toBe('none');
+    expect(effectiveStarMode({ url: 'https://www.youtube.com/channel/UCxNfaRC6MbAnwSR1Dqqv69A' })).toBe('');
+    expect(effectiveStarMode({ url: 'https://www.youtube.com/playlist?list=PLxNfaRC6MbAnwSR1Dqqv69A00' })).toBe('');
+    expect(effectiveStarMode({})).toBe('');
   });
-  it('追加フォームの提案: チャンネルは新しい順・read・on、プレイリストは全件・read・on、それ以外は skip・off', () => {
-    expect(suggestedSettingsForUrl('https://www.youtube.com/channel/UCxNfaRC6MbAnwSR1Dqqv69A')).toEqual({ starMode: 'recent', starCount: 3, starMinSec: 90, pastGuard: 'read', pruneExempt: 'on' });
-    expect(suggestedSettingsForUrl('https://www.youtube.com/playlist?list=PLxNfaRC6MbAnwSR1Dqqv69A00')).toEqual({ starMode: 'all', starCount: 3, starMinSec: 90, pastGuard: 'read', pruneExempt: 'on' });
-    expect(suggestedSettingsForUrl('https://example.com/feed')).toEqual({ starMode: 'recent', starCount: 3, starMinSec: 90, pastGuard: 'skip', pruneExempt: 'off' });
+  it('実効ルール: 個別設定があれば優先し、無ければ全体設定に従う', () => {
+    // 個別設定なし → 全体設定 (未指定は既定 recent/3/90)
+    expect(effectiveStarRule({}, null)).toEqual({ mode: 'recent', count: 3, minSec: 90 });
+    expect(effectiveStarRule({}, { mode: 'all', count: 5, minSec: 30 })).toEqual({ mode: 'all', count: 5, minSec: 30 });
+    // 個別設定あり → 優先。本数・下限の未指定は全体設定の値を使う
+    expect(effectiveStarRule({ starMode: 'all' }, { mode: 'none' })).toEqual({ mode: 'all', count: 3, minSec: 90 });
+    expect(effectiveStarRule({ starMode: 'recent' }, { mode: 'recent', count: 7, minSec: 45 })).toEqual({ mode: 'recent', count: 7, minSec: 45 });
+    expect(effectiveStarRule({ starMode: 'recent', starCount: 2, starMinSec: 0 }, { mode: 'all', count: 7, minSec: 45 })).toEqual({ mode: 'recent', count: 2, minSec: 0 });
   });
-  it('フィードの設定がフォームに入り、未指定は一律の初期値で埋まる', () => {
+  it('全体設定の正規化: モード既定とクランプ (サーバーと同じ規則)', () => {
+    expect(normalizeStarSettings(null)).toEqual({ mode: 'recent', count: 3, minSec: 90 });
+    expect(normalizeStarSettings({ mode: 'ALL', count: 5, minSec: 30 })).toEqual({ mode: 'all', count: 5, minSec: 30 });
+    expect(normalizeStarSettings({ mode: 'recent', count: 100, minSec: 999999 })).toEqual({ mode: 'recent', count: 20, minSec: 86400 });
+    expect(normalizeStarSettings({ mode: 'recent', count: 'x', minSec: null })).toEqual({ mode: 'recent', count: 3, minSec: 90 });
+  });
+  it('追加フォームの提案: スター選定は提案せず (全体設定に従う)、チャンネルとプレイリストは read・on、それ以外は skip・off', () => {
+    expect(suggestedSettingsForUrl('https://www.youtube.com/channel/UCxNfaRC6MbAnwSR1Dqqv69A')).toEqual({ starMode: '', starCount: 3, starMinSec: 90, pastGuard: 'read', pruneExempt: 'on' });
+    expect(suggestedSettingsForUrl('https://www.youtube.com/playlist?list=PLxNfaRC6MbAnwSR1Dqqv69A00')).toEqual({ starMode: '', starCount: 3, starMinSec: 90, pastGuard: 'read', pruneExempt: 'on' });
+    expect(suggestedSettingsForUrl('https://example.com/feed')).toEqual({ starMode: '', starCount: 3, starMinSec: 90, pastGuard: 'skip', pruneExempt: 'off' });
+  });
+  it('フィードの設定がフォームに入り、モード未指定は \'\' (全体設定に従う) で本数・下限は初期値で埋まる', () => {
     const form = feedFormFromFeed({ id: 'x', title: 'X', url: 'https://www.youtube.com/channel/UCxNfaRC6MbAnwSR1Dqqv69A', category: '', starMode: 'recent', starCount: 5, starMinSec: 0 });
     expect(form.starMode).toBe('recent');
     expect(form.starCount).toBe(5);
     expect(form.starMinSec).toBe(0);
     const bare = feedFormFromFeed({ id: 'x', title: 'X', url: 'https://example.com/f', category: '' });
-    expect(bare.starMode).toBe('recent');
+    expect(bare.starMode).toBe('');
     expect(bare.starCount).toBe(3);
     expect(bare.starMinSec).toBe(90);
   });
@@ -738,13 +755,18 @@ describe('スター選定 (starMode / starCount / starMinSec) のフォームと
     expect(cleared.starMinSec).toBe(null);
   });
   it('スター選定だけの変更でも編集フォームは変更ありになる', () => {
-    const original = { title: 'X', category: '', sortDirection: 'desc', syncDeletes: false, starMode: '', starCount: '', starMinSec: '' };
+    const original = { title: 'X', category: '', sortDirection: 'desc', syncDeletes: false, starMode: 'recent', starCount: '', starMinSec: '' };
     expect(isFeedFormDirty(original, { ...original, starCount: 5 })).toBe(true);
     expect(isFeedFormDirty(original, { ...original, starMode: 'all' })).toBe(true);
     expect(isFeedFormDirty(original, { ...original })).toBe(false);
     // 数値と文字列の揺れは変更に数えない。
     const withNum = { ...original, starCount: 5, starMinSec: 90 };
     expect(isFeedFormDirty(withNum, { ...withNum, starCount: '5', starMinSec: '90' })).toBe(false);
+    // 全体設定に従う (モード '') 間は、本数・下限だけの差は変更に
+    // 数えない (保存しても効かないため)。モードを変えれば変更になる。
+    const following = { ...original, starMode: '', starCount: '', starMinSec: '' };
+    expect(isFeedFormDirty(following, { ...following, starCount: 5 })).toBe(false);
+    expect(isFeedFormDirty(following, { ...following, starMode: 'recent' })).toBe(true);
   });
 });
 

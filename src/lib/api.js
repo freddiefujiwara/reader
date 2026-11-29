@@ -103,6 +103,14 @@ export function reorderFeeds(sessionToken, feedIds, opts) {
   return postJson({ action: 'reorderFeeds', sessionToken, feedIds }, opts);
 }
 
+// スター選定の全体設定 (既定ルール) の保存 (オーナーセッションのみ)。
+// settings は { mode, count, minSec }。個別設定の無いフィードは
+// このルールに従う。
+// -> { ok, star_settings }
+export function setStarSettings(sessionToken, settings, opts) {
+  return postJson({ action: 'set_star_settings', sessionToken, star_settings: settings }, opts);
+}
+
 // 視聴ログの送信 (オーナーセッションのみ。readonly はサーバー側で
 // forbidden)。イベントは {ts, type, feed_id, feed_title, article_id,
 // article_title, seconds} の配列で、1リクエスト最大50件。視聴ログは
