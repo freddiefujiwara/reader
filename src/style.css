@@ -676,6 +676,8 @@ button.ghost.active {
   font-size: 1.08rem;
   font-weight: 700;
   line-height: 1.55;
+  /* 件名などに含まれる長い URL でも折り返し、横にはみ出さない。 */
+  overflow-wrap: anywhere;
 }
 
 .article-title a {
@@ -697,6 +699,10 @@ button.ghost.active {
   -webkit-line-clamp: 3;
   -webkit-box-orient: vertical;
   overflow: hidden;
+  /* 本文中の長い URL など、空白のない長い文字列でも折り返す。
+     展開時 (overflow: visible) にカード幅を超えて広がり、ページ
+     全体が横スクロールできるようになるのを防ぐ。 */
+  overflow-wrap: anywhere;
 }
 
 /* 「もっと見る」で展開した要約: 行数制限を外して全文を出す。
