@@ -9,6 +9,15 @@ it('never points the staging-only UI at the regular Reader API', () => {
   expect(privateRssEndpoint({ ...env, VITE_STAGING: '0' }, '')).toBe('');
   expect(privateRssEndpoint({ ...env, VITE_PRIVATE_RSS_STAGING_API: api + '?token=x' }, '')).toBe('');
 });
+it('uses the production endpoint outside staging and keeps the two environments separate', () => {
+  const prodApi = 'https://script.google.com/macros/s/PROD_FIXTURE/exec';
+  const prodEnv = { VITE_PRIVATE_RSS_API: prodApi };
+  expect(privateRssEndpoint(prodEnv, 'https://regular.test')).toBe(prodApi);
+  expect(privateRssEndpoint(prodEnv, prodApi)).toBe('');
+  expect(privateRssEndpoint({ ...prodEnv, VITE_PRIVATE_RSS_API: prodApi + '?token=x' }, '')).toBe('');
+  expect(privateRssEndpoint({ VITE_PRIVATE_RSS_API: prodApi, VITE_PRIVATE_RSS_STAGING_API: api }, '')).toBe(prodApi);
+  expect(privateRssEndpoint({ ...env, VITE_PRIVATE_RSS_API: prodApi }, '')).toBe(api);
+});
 it('uses one dedicated owner session and never forwards a feed credential to the browser', async () => {
   const sessionToken = 'fixture';
   const replies = [
