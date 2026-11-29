@@ -1256,6 +1256,10 @@ describe('管理画面のスター選定の全体設定', () => {
   it('全体設定フォームが現在値で開き、変更すると setStarSettings で保存される', async () => {
     await mountAdmin();
     expect(errors).toEqual([]);
+    // 全体設定はタブの中にあるため、タブを開いてから確認する。
+    expect(el.querySelector('.star-settings-panel'), 'タブを開く前は全体設定のパネルは出ない').toBeNull();
+    findButton(el, '全体設定').click();
+    await flush();
     const panel = el.querySelector('.star-settings-panel');
     expect(panel, '全体設定のパネルが出る').toBeTruthy();
     const mode = panel.querySelector('#star-global-mode');

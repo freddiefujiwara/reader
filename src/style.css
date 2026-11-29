@@ -571,6 +571,39 @@ button.ghost.active {
   box-shadow: var(--shadow-sm);
 }
 
+/* 管理画面のタブ (フィード / 全体設定 / 共有リンク)。見た目は
+   .view-tabs に揃え、ボタンはモバイルでも押しやすい高さにする。 */
+.admin-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 0 0 16px;
+  padding: 4px;
+  background: var(--track);
+  border-radius: 999px;
+}
+
+.admin-tabs button {
+  flex: 1;
+  border: 0;
+  background: none;
+  color: var(--muted);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  padding: 10px 12px;
+  min-height: 44px;
+  border-radius: 999px;
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.admin-tabs button.active {
+  color: var(--link);
+  background: var(--surface);
+  box-shadow: var(--shadow-sm);
+}
+
 /* 下部固定バー: 表示切替 (すべて/未読/スター) と「すべて既読」。
    中身は .layout の幅 (820px) に合わせる。 */
 .bottom-bar {
