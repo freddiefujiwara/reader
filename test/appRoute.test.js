@@ -227,6 +227,26 @@ describe('URL で開いた状態の初期反映', () => {
     await settleApp();
   });
 
+  it('/reader/admin/settings で開くと全体設定タブが開く', async () => {
+    await seedAndMount('/reader/admin/settings');
+    await flushUntil(() => !!el.querySelector('.star-settings-panel'));
+    expect(errors).toEqual([]);
+    expect(el.querySelector('.star-settings-panel')).toBeTruthy();
+    expect(feedCards().length).toBe(0);
+    expect(path()).toBe('/reader/admin/settings');
+    await settleApp();
+  });
+
+  it('/reader/admin/share で開くと共有リンクタブが開く', async () => {
+    await seedAndMount('/reader/admin/share');
+    await flushUntil(() => !!el.querySelector('.share-link-panel'));
+    expect(errors).toEqual([]);
+    expect(el.querySelector('.share-link-panel')).toBeTruthy();
+    expect(feedCards().length).toBe(0);
+    expect(path()).toBe('/reader/admin/share');
+    await settleApp();
+  });
+
   it('存在しないジャンルで開くと、検証で落とされて全件表示と素の URL に戻る', async () => {
     await seedAndMount(`/reader/${enc('未知ジャンル')}`);
     await flushUntil(
@@ -280,6 +300,27 @@ describe('操作に合わせた URL の書き換え', () => {
     findButton(el.querySelector('[aria-label="ジャンルで絞り込み"]'), 'private').click();
     await flushUntil(() => path() === '/reader/admin/private');
     expect(path()).toBe('/reader/admin/private');
+    expect(errors).toEqual([]);
+    await settleApp();
+  });
+
+  it('管理画面のタブ切り替えで URL が追随する', async () => {
+    await seedAndMount('/reader/admin');
+    await flushUntil(() => feedCards().length === 2 && path() === '/reader/admin');
+    const tabs = el.querySelector('.admin-tabs');
+    expect(tabs, 'タブバーが出る').toBeTruthy();
+
+    findButton(tabs, '共有リンク').click();
+    await flushUntil(() => path() === '/reader/admin/share');
+    expect(el.querySelector('.share-link-panel')).toBeTruthy();
+    expect(feedCards().length).toBe(0);
+
+    findButton(tabs, '全体設定').click();
+    await flushUntil(() => path() === '/reader/admin/settings');
+    expect(el.querySelector('.star-settings-panel')).toBeTruthy();
+
+    findButton(tabs, 'フィード').click();
+    await flushUntil(() => path() === '/reader/admin' && feedCards().length === 2);
     expect(errors).toEqual([]);
     await settleApp();
   });

@@ -6,8 +6,10 @@
 //   /reader/<ジャンル>              タイムライン (ジャンル選択)
 //   /reader/<ジャンル>/<フィードID>  タイムライン (ジャンル＋フィード)
 //   /reader/すべて/<フィードID>      タイムライン (ジャンル無選択＋フィード)
-//   /reader/admin                   管理画面 (ジャンル無選択)
-//   /reader/admin/<ジャンル>        管理画面 (ジャンル選択)
+//   /reader/admin                   管理画面 (フィードタブ、ジャンル無選択)
+//   /reader/admin/<ジャンル>        管理画面 (フィードタブ、ジャンル選択)
+//   /reader/admin/settings          管理画面 (全体設定タブ)
+//   /reader/admin/share             管理画面 (共有リンクタブ)
 // タイムラインの末尾には未読のみ表示を表す '/unread' を付けられる:
 //   /reader/<ジャンル>/unread
 //   /reader/<ジャンル>/<フィードID>/unread
@@ -20,12 +22,16 @@
 // 予約語: 'すべて' (ジャンル無選択の明示) と 'admin' (管理画面) は
 // ジャンル名として扱わない。'staging' もベース直後では環境の印に
 // なるため、ジャンル名には使えない。'unread' も末尾 (および先頭) の
-// 印として優先し、ジャンル名には使えない。
+// 印として優先し、ジャンル名には使えない。管理画面の 'settings'
+// (全体設定タブ) と 'share' (共有リンクタブ) も、'admin' の次の
+// 位置ではタブの印として優先し、ジャンル名には使えない。
 
 export const ALL_SEGMENT = 'すべて';
 export const ADMIN_SEGMENT = 'admin';
 export const STAGING_SEGMENT = 'staging';
 export const UNREAD_SEGMENT = 'unread';
+export const SETTINGS_SEGMENT = 'settings';
+export const SHARE_SEGMENT = 'share';
 
 // フィード ID の形 (feedHash.js が作る16桁の小文字16進文字列)。
 const FEED_ID_PATTERN = /^[0-9a-f]{16}$/;
@@ -70,11 +76,24 @@ export function parseRoute(segments, feeds) {
     !known || known.some((f) => String(f?.category || '').trim() === category);
 
   if (list[0] === ADMIN_SEGMENT) {
+    // 'settings' / 'share' はタブの印 (予約語としてジャンル名には
+    // 扱わない)。タブのパスではジャンル選択は持たない。
+    if (list[1] === SETTINGS_SEGMENT || list[1] === SHARE_SEGMENT) {
+      return {
+        staging,
+        view: 'feeds',
+        tab: list[1] === SETTINGS_SEGMENT ? 'settings' : 'share',
+        category: '',
+        feedId: '',
+        unread: false,
+      };
+    }
     const genre = list[1] || '';
     const category = genre === ALL_SEGMENT ? '' : genre;
     return {
       staging,
       view: 'feeds',
+      tab: 'feeds',
       category: knownCategory(category) ? category : '',
       feedId: '',
       unread: false,
@@ -105,6 +124,7 @@ export function parseRoute(segments, feeds) {
   return {
     staging,
     view: 'timeline',
+    tab: 'feeds',
     category: knownCategory(category) ? category : '',
     feedId:
       feedId && known && !known.some((f) => f.id === feedId) ? '' : feedId,
@@ -124,7 +144,10 @@ export function buildRoutePath(route) {
 
   if (route?.view === 'feeds') {
     const segments = [...base, ADMIN_SEGMENT];
-    if (category) segments.push(encodeURIComponent(category));
+    // 全体設定・共有リンクのタブはジャンルの代わりにタブの印を置く。
+    if (route?.tab === 'settings') segments.push(SETTINGS_SEGMENT);
+    else if (route?.tab === 'share') segments.push(SHARE_SEGMENT);
+    else if (category) segments.push(encodeURIComponent(category));
     return `/${segments.join('/')}`;
   }
 

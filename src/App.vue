@@ -206,6 +206,17 @@ const mgmtFeeds = ref([]);
 // 管理画面のジャンル絞り込み。タイムラインのカテゴリ選択 (state.category)
 // とは独立に持つ (行き来しても互いに影響しない)。
 const adminCategory = ref('');
+// 管理画面のタブ ('feeds' | 'settings' | 'share')。既定はフィード。
+// URL とも同期する (route.js のタブの印を参照)。
+const adminTab = ref('feeds');
+const ADMIN_TABS = [
+  { key: 'feeds', label: 'フィード' },
+  { key: 'settings', label: '全体設定' },
+  { key: 'share', label: '共有リンク' },
+];
+function setAdminTab(tab) {
+  adminTab.value = tab;
+}
 const mgmtLoading = ref(false);
 const mgmtError = ref('');
 const mgmtSavingId = ref('');
@@ -593,6 +604,7 @@ function applyRoute(route) {
     if (!isOwner.value) return;
     openFeedAdmin();
     adminCategory.value = route.category;
+    adminTab.value = route.tab || 'feeds';
     return;
   }
   if (view.value !== 'timeline') {
@@ -691,6 +703,7 @@ function routePathForState() {
   return buildRoutePath({
     staging: routeStaging,
     view: view.value,
+    tab: view.value === 'feeds' ? adminTab.value : 'feeds',
     category: view.value === 'feeds' ? adminCategory.value : state.value.category,
     feedId: view.value === 'feeds' ? '' : state.value.feedId,
     unread: view.value === 'feeds' ? false : state.value.filter === 'unread',
@@ -705,6 +718,7 @@ watch(
   [
     view,
     adminCategory,
+    adminTab,
     () => state.value.category,
     () => state.value.feedId,
     () => state.value.filter,
@@ -2862,6 +2876,7 @@ function setAdminCategory(category) {
 function openFeedAdmin() {
   if (!isOwner.value) return;
   view.value = 'feeds';
+  adminTab.value = 'feeds';
   formMode.value = '';
   formScroll.clear();
   confirmDeleteId.value = '';
@@ -3638,6 +3653,21 @@ onMounted(async () => {
         </template>
 
         <template v-else>
+          <!-- 管理画面のタブ。フィード一覧が長いため、全体設定と
+               共有リンクはタブに分けてスクロールなしで届くようにする。 -->
+          <div class="admin-tabs" role="tablist" aria-label="管理画面の切り替え">
+            <button
+              v-for="t in ADMIN_TABS"
+              :key="t.key"
+              type="button"
+              role="tab"
+              :aria-selected="adminTab === t.key"
+              :class="{ active: adminTab === t.key }"
+              @click="setAdminTab(t.key)"
+            >{{ t.label }}</button>
+          </div>
+
+          <template v-if="adminTab === 'feeds'">
           <div class="feed-admin-head">
             <!-- タイムラインへはヘッダーのブランド (ホームボタン) で戻る。 -->
             <button v-if="!formMode" class="primary" type="button" @click="startAddFeed">フィードを追加</button>
@@ -3863,10 +3893,11 @@ onMounted(async () => {
             </article>
             </template>
           </template>
+          </template>
 
           <!-- スター選定の全体設定 (既定ルール)。個別設定の無い
                フィードはこのルールに従う。 -->
-          <section class="panel star-settings-panel">
+          <section v-if="adminTab === 'settings'" class="panel star-settings-panel">
             <h2 class="feed-form-title">スター選定（全体設定）</h2>
             <p class="hint">個別設定のないフィードに適用される既定のルールです。フィードに個別設定がある場合は、そちらが優先されます。現在の設定: {{ starSettingsLabel }}</p>
             <div class="field">
@@ -3909,10 +3940,10 @@ onMounted(async () => {
             </div>
           </section>
 
-          <!-- 共有リンク (マジックリンク) は管理画面の最下部に置く。
+          <!-- 共有リンク (マジックリンク) は共有リンクタブに置く。
                サーバーはトークンのハッシュしか持たないため、平文の
                URL を表示できるのは発行直後のこの画面だけ。 -->
-          <section class="panel share-link-panel">
+          <section v-if="adminTab === 'share'" class="panel share-link-panel">
             <h2 class="feed-form-title">共有リンク</h2>
             <p class="hint">このリンクを開くと、ログインなしで読み取り専用として閲覧できます。有効期限は発行から1か月です。</p>
             <p v-if="shareLoading && !shareStatus" class="hint"><span class="spinner"></span>読み込み中…</p>

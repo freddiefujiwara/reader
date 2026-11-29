@@ -1,4 +1,4 @@
-// 管理画面最下部の「共有リンク」セクションのコンポーネントテスト。
+// 管理画面の共有リンクタブのコンポーネントテスト。
 // API だけをモックし、実際の App をマウントして発行・無効化の
 // 経路を踏む。トークンはダミー値を使う。
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -72,6 +72,9 @@ async function mountAdmin() {
   app.mount(el);
   await flush();
   findButton(el, '管理').click();
+  await flush();
+  // 共有リンクはタブの中にあるため、タブを開いてから確認する。
+  findButton(el, '共有リンク').click();
   await flush();
   expect(panel(), '共有リンクセクションが出る').toBeTruthy();
 }
