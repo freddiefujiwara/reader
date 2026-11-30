@@ -278,6 +278,66 @@ describe('プレイヤーの自動送り (全体繰り返しと単曲繰り返�
   });
 });
 
+describe('単曲繰り返し (終端検出が timeupdate 経由のときの再生状態)', () => {
+  // iOS では fMP4 の終端で要素が 'ended' も 'pause' も出さずに
+  // 止まることがあり、その場合は timeupdate 経由の既知長さ到達
+  // 判定で終了フローが走る。要素の paused は false のままなの
+  // で、再開の play() では新たな 'play' イベントが発生せず、
+  // isPlaying が false のまま残った (実機: 音は出ていてプログ
+  // レスも進むのに、ボタンが「再生」のまま)。
+  it('要素が paused にならないまま再開しても、ボタンが一時停止表示に戻る', async () => {
+    // 実際のブラウザでは、再生中の要素への play() は新たな
+    // 'play' イベントを発火しない。FakeAudio の既定実装は無条
+    // 件に発火するため、実態に合わせて差し替える。
+    const origPlay = FakeAudio.prototype.play;
+    FakeAudio.prototype.play = function () {
+      const wasPaused = this.paused;
+      this.paused = false;
+      this.ended = false;
+      if (wasPaused) this.dispatchEvent(new window.Event('play'));
+      return Promise.resolve();
+    };
+    try {
+      await mountWithRecords([
+        { ...EP1, duration_sec: 100 },
+        { ...EP2, duration_sec: 100 },
+      ]);
+      const bar = await startCard(0);
+      const audio = latestAudio();
+      // 要素の長さと実尺が一致する通常の曲として開始する。
+      audio.duration = 100;
+      audio.dispatchEvent(new window.Event('loadedmetadata'));
+      audio.dispatchEvent(new window.Event('playing'));
+      await flush();
+
+      const repeatBtn = () => bar.querySelector('button[aria-label^="リピート"]');
+      repeatBtn().click();
+      await flush();
+      repeatBtn().click();
+      await flush();
+      expect(repeatBtn().getAttribute('aria-label')).toBe('リピート：1曲');
+
+      const playBtn = () => bar.querySelector('.player-play');
+      expect(playBtn().getAttribute('aria-label')).toBe('一時停止');
+
+      // 終端到達: 'ended' も 'pause' も来ず、要素は再生中のまま。
+      // timeupdate 経由で終了フローが走り、先頭から再開する。
+      audio.currentTime = 100;
+      audio.dispatchEvent(new window.Event('timeupdate'));
+      await flush();
+
+      expect(errors).toEqual([]);
+      expect(audio.ended).toBe(false);
+      expect(audio.paused).toBe(false);
+      expect(el.querySelector('.player-title').textContent).toBe('エピソード1');
+      // 2周目が再生中であることがボタン表示にも反映される。
+      expect(playBtn().getAttribute('aria-label')).toBe('一時停止');
+    } finally {
+      FakeAudio.prototype.play = origPlay;
+    }
+  });
+});
+
 describe('前へ／次へボタン', () => {
   it('blog と同じアイコンとラベルで、再生ボタンの左右に付く', async () => {
     await mountPlayer();

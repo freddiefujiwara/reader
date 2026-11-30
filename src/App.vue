@@ -2458,6 +2458,22 @@ function applyDeckMetadata(el) {
   pendingSeek = 0;
 }
 
+// 'play' イベントの本体: 再生中フラグを立て、視聴ログの区間を
+// 開き、ストール計測をやり直す。名前付き関数に切り出してあるの
+// は、'play' イベントが来ない再開経路 (単曲リピートで要素が
+// paused にならないまま終端検出から再開するケース) からも、
+// 状態を実態に合わせるために呼べるようにするため。多重に呼ん
+// でも安全 (listenTracker.start は区間が開いていれば何もせず、
+// stallTracker.reset とフラグの再設定は冪等)。
+function markPlaybackStarted() {
+  isPlaying.value = true;
+  // 視聴ログ: 再生区間を開く。
+  listenTracker.start();
+  // 再開のたびにストール計測をやり直す (一時停止を挟んだ窓で
+  // 誤判定しないため)。
+  stallTracker.reset(performance.now());
+}
+
 // 要素に紐づく処理は、すべて「現在アクティブな要素」に対して
 // だけ働く。要素の役割は入れ替わるので、イベントを受け取った
 // 時点で再生側かどうかを確認する。待機側のイベントは、
@@ -2491,14 +2507,7 @@ function attachDeckListeners(el) {
     // では有効にしない。reachedKnownDurationEnd 側で判定)。
     checkKnownDurationEnd();
   });
-  onActive('play', () => {
-    isPlaying.value = true;
-    // 視聴ログ: 再生区間を開く。
-    listenTracker.start();
-    // 再開のたびにストール計測をやり直す (一時停止を挟んだ窓で
-    // 誤判定しないため)。
-    stallTracker.reset(performance.now());
-  });
+  onActive('play', markPlaybackStarted);
   onActive('pause', () => {
     isPlaying.value = false;
     // 視聴ログ: 再生区間を閉じる (積算の確定は停止の区切りで行う)。
@@ -2647,6 +2656,16 @@ function handleEpisodeEnded() {
     audio.currentTime = 0;
     endFlowDone = false;
     tryPlayAudio();
+    // 終端検出が timeupdate 経由だった場合、要素は 'ended' も
+    // 'pause' も出さずに止まっており paused が false のままなの
+    // で、play() を呼んでも新たな 'play' イベントが発生せず、
+    // 冒頭で下ろした isPlaying が false のまま残る (音は出ていて
+    // プログレスも進むのに、ボタンが「再生」のままになる)。
+    // 要素が実際に再生中なら、'play' ハンドラ本体を直接呼んで
+    // 状態を実態に合わせる。要素が一時停止していた通常経路で
+    // は 'play' イベントが来るので、ここでは何もしない (二重に
+    // 副作用が走らないよう条件を絞る)。
+    if (!audio.paused && !audio.ended) markPlaybackStarted();
     sendPlayListen(pendingListen);
     markEpisodeRead(ep);
     clearPlayPos(ep.id);
