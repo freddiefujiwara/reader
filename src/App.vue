@@ -103,6 +103,7 @@ import { createScrollRestorer } from './lib/scrollRestore.js';
 import { formatPublishedAt } from './lib/format.js';
 import { splitLinkifiedText } from './lib/linkify.js';
 import { buildReloadUrl, detectNewVersion } from './lib/versionCheck.js';
+import { saveResumeAfterUpdate, takeResumeAfterUpdate } from './lib/resumeAfterUpdate.js';
 import {
   buildQueue,
   clampSeek,
@@ -2093,7 +2094,11 @@ function clearPlayPos(id) {
 // diagAdvance は「曲の終了で次へ進む」遷移のときだけ立て、遷移の
 // 内訳 (役割交代か従来経路か) を診断ログへ残すために使う。それ
 // 以外の開始 (本人の選択・失敗時の送り・前へ／次へ) では残さない。
-function loadEpisode(article, { resume = true, diagAdvance = false } = {}) {
+// autoplay を下ろすと、要素へ載せるところまでで止め、再生は
+// 始めない (開始ウォッチドッグも武装しない)。アプリ更新からの
+// 復元専用: 読み直し直後の自動再生はブラウザの制約でできない
+// ため、保存位置のまま一時停止で置き、再開は本人の操作に委ねる。
+function loadEpisode(article, { resume = true, diagAdvance = false, autoplay = true } = {}) {
   // 渡された記事は描画時点 (またはキュー固定時点) の控えで、その後の
   // 更新で durationSec / audioUrl が埋まっても古いままのことがある。
   // 開始時に状態側の最新を id で引き直し、見つからなければ渡された
@@ -2177,12 +2182,14 @@ function loadEpisode(article, { resume = true, diagAdvance = false } = {}) {
     // 止めて空に戻す (従来どおり)。
     oldDeck.pause();
   }
-  tryPlayAudio();
-  // 開始ウォッチドッグをこの読み込みで武装する (開始が確認
-  // できたら 'playing' で解除される)。play() の拒否は
-  // マイクロタスクで届くため、この同期的な武装が先に済む。
-  startWatchdog.arm(performance.now());
-  startWatchdogSeq = episodeLoadSeq;
+  if (autoplay) {
+    tryPlayAudio();
+    // 開始ウォッチドッグをこの読み込みで武装する (開始が確認
+    // できたら 'playing' で解除される)。play() の拒否は
+    // マイクロタスクで届くため、この同期的な武装が先に済む。
+    startWatchdog.arm(performance.now());
+    startWatchdogSeq = episodeLoadSeq;
+  }
   // 回線切り替わりの印は前の曲へのものなので持ち越さない。
   routeReloadGuard.clear();
   if (oldDeck) {
@@ -3431,9 +3438,53 @@ async function maybeCheckForNewVersion() {
 }
 
 // その場で最新版へ読み直す。クエリに時刻を付けて遷移し、
-// キャッシュに残った古い HTML を確実に避ける。
+// キャッシュに残った古い HTML を確実に避ける。遷移の前に、
+// プレイヤーで開いているエピソードを復元レコードへ残す
+// (読み直したあとの起動で、保存位置のまま一時停止で戻す)。
 function applyAppUpdate() {
+  savePlayerResumeRecord();
   window.location.replace(buildReloadUrl());
+}
+
+// 更新からの読み直しに備え、いまプレイヤーで開いている
+// エピソードを端末内に記録する。再生位置は通常の保存
+// (savePlayPos) も行ったうえで、そのメモリ上の最新値を
+// レコードへ持たせる (DB への書き込みは非同期で、遷移までに
+// 間に合わないことがあるため、復元ではレコードの位置を正と
+// する)。プレイヤーが空なら何も残さない。
+function savePlayerResumeRecord() {
+  const ep = currentEpisode.value;
+  if (!ep) return;
+  savePlayPos();
+  saveResumeAfterUpdate({
+    episodeId: ep.id,
+    position: playPosMemory.get(ep.id) || 0,
+    wasPlaying: isPlaying.value,
+    savedAt: Date.now(),
+  });
+}
+
+// 更新ボタンからの読み直しの直後なら、更新前にプレイヤーで
+// 開いていたエピソードを、保存位置のまま一時停止で復元する。
+// 読み直し直後の自動再生はブラウザの制約でできないため、
+// 再開は本人の再生ボタンに委ねる。レコードは更新の直前に
+// だけ書かれるので、通常の起動では存在せず何も起きない。
+// エピソードが端末内に無ければ (削除された等)、レコードだけ
+// 消えて通常起動する。
+function restorePlayerAfterUpdate() {
+  const record = takeResumeAfterUpdate();
+  if (!record) return;
+  const ep = state.value.articles.find((a) => a.id === record.episodeId);
+  if (!ep || !ep.audioUrl) return;
+  // 復元位置はレコードを正とする (DB の play_pos は、書き込みが
+  // 遷移に間に合わなかった場合に古いことがある)。開始時の
+  // 位置引き直しはメモリ側が優先されるため、そこへ載せる。
+  playPosMemory.set(ep.id, record.position);
+  // キューは復元した1件だけの最小構成にする (このあと本人が
+  // 再生すれば、その曲が終わると末尾として止まる)。
+  playQueue.value = [ep];
+  playedInRound = new Set([ep.id]);
+  loadEpisode(ep, { autoplay: false });
 }
 
 // しばらく離れて戻ってきたら、裏で背景更新する (復帰直後の
@@ -3475,7 +3526,12 @@ onMounted(async () => {
   booting.value = false;
   if (shared || session.value) {
     await initTimeline();
+    restorePlayerAfterUpdate();
   } else {
+    // 復元レコードがあっても、サインイン前ではタイムラインが
+    // 無く戻せない。残しておくと次の通常起動で復元されて
+    // しまうため、ここで消費だけしておく。
+    takeResumeAfterUpdate();
     loading.value = false;
     await nextTick();
     renderSigninButton();
