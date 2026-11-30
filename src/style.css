@@ -1186,10 +1186,17 @@ button.ghost.active {
 }
 
 /* 更新後の復元で「更新前に再生中だった」エピソードに戻った
-   ときだけ再生ボタンに付く明滅。読み直し直後は自動再生でき
-   ないため、地の色 (朱) の影の輪をゆっくり広げて、本人の
-   タップを穏やかに促す。再生が始まるとクラスごと外れる。 */
+   ときだけ再生ボタンに付く合図。読み直し直後は自動再生でき
+   ないため、ボタン自体の地の色をはっきりした赤に変え、地の
+   色 (朱) の影の輪の明滅と合わせて本人のタップを促す。輪を
+   太くする案 (PR #186) は「押してくれそうに見えない」と
+   実機で不評だったため、地の色で示す形に変えた。アイコンは
+   両テーマとも白に寄せ、赤地とのコントラストを保つ。再生が
+   始まるとクラスごと外れる。 */
 .player-play.play-invite {
+  color: #fff;
+  background: #c22f1d;
+  border-color: #c22f1d;
   animation: play-invite-pulse 1.8s ease-out infinite;
 }
 
@@ -1207,13 +1214,12 @@ button.ghost.active {
 
 /* 視差効果を減らす設定では明滅を止めるが、合図自体は消さず、
    動きのない朱の輪を静止表示にする (アニメーションだけ止める
-   と、復元に気づく手がかりが何も残らなかった)。ボタン自体が
-   朱系で塗られているため、輪は太く・濃くして暗い背景でも
-   判別できるようにする (3px / 55% では実機で気づけなかった)。 */
+   と、復元に気づく手がかりが何も残らなかった)。主な合図は
+   共通側の赤い地色が担うため、輪は控えめな太さに戻す。 */
 @media (prefers-reduced-motion: reduce) {
   .player-play.play-invite {
     animation: none;
-    box-shadow: 0 0 0 5px color-mix(in srgb, var(--primary) 90%, transparent);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 55%, transparent);
   }
 }
 
