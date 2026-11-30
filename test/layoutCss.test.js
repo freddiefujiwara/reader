@@ -152,6 +152,34 @@ describe('アクション行の既読ボタン (狭幅で二段にしない)', (
   });
 });
 
+// prefers-reduced-motion のメディアクエリ群の中身をまとめて取り出す
+// (ブロックの閉じ括弧は行頭に出る前提、desktopCss と同じ)。
+function reducedMotionCss() {
+  return [...css.matchAll(/@media \(prefers-reduced-motion: reduce\) \{([\s\S]*?)\n\}/g)]
+    .map((m) => m[1])
+    .join('\n');
+}
+
+function reducedMotionRuleBody(selector) {
+  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const m = reducedMotionCss().match(new RegExp(`${escaped}\\s*\\{([^}]*)\\}`));
+  return m ? m[1] : '';
+}
+
+describe('再生ボタンの明滅 (play-invite)', () => {
+  it('通常時は明滅アニメーションが付く', () => {
+    expect(ruleBody('.player-play.play-invite')).toContain('animation: play-invite-pulse');
+  });
+
+  it('視差効果を減らす設定ではアニメーションを止め、静止した朱の輪で合図を残す', () => {
+    const body = reducedMotionRuleBody('.player-play.play-invite');
+    expect(body, 'reduced-motion 側のルールがある').not.toBe('');
+    expect(body).toContain('animation: none');
+    expect(body).toContain('box-shadow: 0 0 0 3px');
+    expect(body).toContain('var(--primary)');
+  });
+});
+
 describe('スターボタンの固定', () => {
   it('スター (.star-btn) は固定幅で、☆/⭐ の切替で幅が変わらない', () => {
     const body = ruleBody('.star-btn');

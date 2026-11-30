@@ -1205,9 +1205,13 @@ button.ghost.active {
   }
 }
 
+/* 視差効果を減らす設定では明滅を止めるが、合図自体は消さず、
+   動きのない朱の輪を静止表示にする (アニメーションだけ止める
+   と、復元に気づく手がかりが何も残らなかった)。 */
 @media (prefers-reduced-motion: reduce) {
   .player-play.play-invite {
     animation: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 55%, transparent);
   }
 }
 
