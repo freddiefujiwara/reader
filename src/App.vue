@@ -1365,6 +1365,11 @@ function unloadDeck(el) {
 
 const currentEpisode = ref(null);
 const isPlaying = ref(false);
+// 更新後の復元で「更新前に再生中だった」ときだけ、再生ボタンに
+// 明滅 (play-invite) を付けてタップを促す。読み直し直後は自動
+// 再生できないため、その代わりの案内。再生が実際に始まるか、
+// 別のエピソードの読み込み・プレイヤーを閉じる操作で消える。
+const playInvite = ref(false);
 // 音声データ待ち (初回再生前・シーク中) の読み込み表示。
 const isLoading = ref(false);
 const currentTime = ref(0);
@@ -2147,6 +2152,9 @@ function loadEpisode(article, { resume = true, diagAdvance = false, autoplay = t
   // このエピソード用にやり直す (切り替わり直後の猶予になる)。
   episodeLoadSeq += 1;
   episodePlayStarted = false;
+  // 別のエピソードへ移ったら、復元の明滅は引き継がない
+  // (復元側は読み込みのあとで付け直す)。
+  playInvite.value = false;
   stallTracker.reset(performance.now());
   // 再生した順を覚える (ランダム時の「前へ」用。blog の startTrack
   // の履歴記録と同じ位置づけで、自動送りもここを通る)。
@@ -2444,6 +2452,7 @@ function stopPlayer() {
   episodePlayStarted = false;
   playHistory = [];
   isPlaying.value = false;
+  playInvite.value = false;
   isLoading.value = false;
   endFlowDone = false;
   rateSample = null;
@@ -2479,6 +2488,8 @@ function applyDeckMetadata(el) {
 // stallTracker.reset とフラグの再設定は冪等)。
 function markPlaybackStarted() {
   isPlaying.value = true;
+  // 再生が実際に始まったら、復元の明滅は役目を終える。
+  playInvite.value = false;
   // 視聴ログ: 再生区間を開く。
   listenTracker.start();
   // 再開のたびにストール計測をやり直す (一時停止を挟んだ窓で
@@ -3472,7 +3483,8 @@ function savePlayerResumeRecord() {
 // 更新ボタンからの読み直しの直後なら、更新前にプレイヤーで
 // 開いていたエピソードを、保存位置のまま一時停止で復元する。
 // 読み直し直後の自動再生はブラウザの制約でできないため、
-// 再開は本人の再生ボタンに委ねる。レコードは更新の直前に
+// 再開は本人の再生ボタンに委ねる。更新前に再生中だった場合
+// は、ボタンに明滅を付けて再開を促す。レコードは更新の直前に
 // だけ書かれるので、通常の起動では存在せず何も起きない。
 // エピソードが端末内に無ければ (削除された等)、レコードだけ
 // 消えて通常起動する。
@@ -3493,6 +3505,10 @@ function restorePlayerAfterUpdate() {
   playQueue.value = [ep];
   playedInRound = new Set([ep.id]);
   loadEpisode(ep, { autoplay: false });
+  // 更新前に再生中だったときだけ、再生ボタンに明滅を付けて
+  // 「押して続きを聞いて」と促す (loadEpisode が落とした
+  // あとに付け直す)。一時停止で更新した場合は付けない。
+  playInvite.value = record.wasPlaying;
 }
 
 // しばらく離れて戻ってきたら、裏で背景更新する (復帰直後の
@@ -4172,6 +4188,7 @@ onMounted(async () => {
           <button
             type="button"
             class="player-play"
+            :class="{ 'play-invite': playInvite }"
             :aria-label="isLoading ? '読み込み中' : (isPlaying ? '一時停止' : '再生')"
             @click="togglePlay"
           >

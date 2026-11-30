@@ -11,6 +11,9 @@
 //   レコードが正で、DB の play_pos より優先される。
 // - 復元はローカルデータが読めた時点で、サーバー取得 (背景
 //   更新) の完了を待たずに行われる。
+// - レコードの wasPlaying が true のときだけ、復元後の再生
+//   ボタンに明滅 (play-invite) が付き、再生が始まると外れる。
+//   false (一時停止で更新) では付かない。
 // - レコードは一度きりで消費される。エピソードが端末内に
 //   無ければ、レコードだけ消えて通常起動する。
 import 'fake-indexeddb/auto';
@@ -254,8 +257,49 @@ describe('起動時の復元', () => {
     expect(audio.currentTime).toBe(300);
     // 一時停止状態の表示 (再生ボタンは「再生」)。
     expect(bar.querySelector('.player-play').getAttribute('aria-label')).toBe('再生');
+    // wasPlaying=true なので、ボタンに明滅 (play-invite) が付く。
+    expect(bar.querySelector('.player-play').classList.contains('play-invite')).toBe(true);
     // レコードは消費されて消えている。
     expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+    expect(errors).toEqual([]);
+  });
+
+  it('wasPlaying=false の復元では、再生ボタンに明滅は付かない', async () => {
+    await seed();
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({ episodeId: 'ep-1', position: 300, wasPlaying: false, savedAt: Date.now() })
+    );
+    await mountApp();
+
+    const bar = el.querySelector('.player-bar');
+    expect(bar, 'プレイヤーバーが出る').toBeTruthy();
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード1');
+    expect(bar.querySelector('.player-play').classList.contains('play-invite')).toBe(false);
+    expect(errors).toEqual([]);
+  });
+
+  it('明滅は、再生が始まると外れる', async () => {
+    await seed();
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({ episodeId: 'ep-1', position: 300, wasPlaying: true, savedAt: Date.now() })
+    );
+    await mountApp();
+
+    const bar = el.querySelector('.player-bar');
+    const playButton = bar.querySelector('.player-play');
+    expect(playButton.classList.contains('play-invite')).toBe(true);
+    const audio = deckWithSrc('https://example.com/ep1.mp3');
+    audio.duration = 1800;
+    audio.dispatchEvent(new window.Event('loadedmetadata'));
+    await flush();
+
+    playButton.click();
+    await flush();
+
+    expect(audio.paused, '再生が始まる').toBe(false);
+    expect(playButton.classList.contains('play-invite')).toBe(false);
     expect(errors).toEqual([]);
   });
 
