@@ -9,6 +9,8 @@
 // - 起動時にレコードがあれば、そのエピソードが保存位置のまま
 //   一時停止でプレイヤーに戻る (自動再生はしない)。位置は
 //   レコードが正で、DB の play_pos より優先される。
+// - 復元はローカルデータが読めた時点で、サーバー取得 (背景
+//   更新) の完了を待たずに行われる。
 // - レコードは一度きりで消費される。エピソードが端末内に
 //   無ければ、レコードだけ消えて通常起動する。
 import 'fake-indexeddb/auto';
@@ -83,6 +85,7 @@ vi.mock('../src/lib/versionCheck.js', () => ({
 }));
 
 import App from '../src/App.vue';
+import { listArticles } from '../src/lib/api.js';
 import { buildReloadUrl, detectNewVersion } from '../src/lib/versionCheck.js';
 import { loadLocalArticles, saveLocalFeeds, putLocalArticles, deleteLocalArticles } from '../src/lib/localDb.js';
 
@@ -254,6 +257,35 @@ describe('起動時の復元', () => {
     // レコードは消費されて消えている。
     expect(localStorage.getItem(RECORD_KEY)).toBeNull();
     expect(errors).toEqual([]);
+  });
+
+  it('サーバー取得が終わっていなくても、ローカルデータだけで復元される', async () => {
+    await seed();
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({ episodeId: 'ep-1', position: 300, wasPlaying: true, savedAt: Date.now() })
+    );
+    // 背景更新の一覧取得が返らない状態にする。この間も初期化は
+    // 完了しないが、復元はローカルだけで先に済んでいるはず。
+    let resolveList = null;
+    listArticles.mockImplementationOnce(
+      () => new Promise((resolve) => { resolveList = resolve; })
+    );
+    await mountApp();
+    await flushUntil(() => el.querySelector('.player-bar'));
+
+    expect(resolveList, '一覧取得は開始されている').toBeTruthy();
+    const bar = el.querySelector('.player-bar');
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード1');
+    const audio = deckWithSrc('https://example.com/ep1.mp3');
+    expect(audio, 'EP1 が要素に載る').toBeTruthy();
+    expect(audioInstances.every((a) => a.paused), '自動再生しない').toBe(true);
+    // レコードはこの時点で消費されている (取得完了後の再試行はしない)。
+    expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+    expect(errors).toEqual([]);
+    // ぶら下がった取得を終わらせてから片付ける。
+    resolveList({ ok: true, feeds: [FEED], articles: [] });
+    await flush();
   });
 
   it('レコードが無ければプレイヤーは出ない', async () => {

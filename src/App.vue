@@ -988,6 +988,11 @@ async function initTimeline() {
   }
   const firstRun = !state.value.articles.length && !state.value.feeds.length;
   if (!firstRun) loading.value = false;
+  // アプリ更新後のプレイヤー復元は、ローカルが出揃ったこの時点で
+  // 行う。背景更新 (サーバー取得) の完了後に回すと、実機では
+  // 復元まで約10秒かかった。対象がローカルに無ければレコード
+  // だけ消費して通常起動する (サーバー取得後の再試行はしない)。
+  restorePlayerAfterUpdate();
   // 背景更新にも上限を設け、通信が固まっても読み込み表示を終わらせる。
   await withTimeout(refreshInBackground(), BOOT_REFRESH_TIMEOUT_MS).catch(() => {});
   loading.value = false;
@@ -3471,6 +3476,9 @@ function savePlayerResumeRecord() {
 // だけ書かれるので、通常の起動では存在せず何も起きない。
 // エピソードが端末内に無ければ (削除された等)、レコードだけ
 // 消えて通常起動する。
+// 呼び出しは initTimeline のローカル読み込み直後 (背景更新の
+// 完了を待たない)。以前は初期化の完了後に呼んでいて、実機で
+// 復元まで約10秒かかっていた。
 function restorePlayerAfterUpdate() {
   const record = takeResumeAfterUpdate();
   if (!record) return;
@@ -3526,7 +3534,6 @@ onMounted(async () => {
   booting.value = false;
   if (shared || session.value) {
     await initTimeline();
-    restorePlayerAfterUpdate();
   } else {
     // 復元レコードがあっても、サインイン前ではタイムラインが
     // 無く戻せない。残しておくと次の通常起動で復元されて
