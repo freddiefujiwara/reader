@@ -166,17 +166,24 @@ function reducedMotionRuleBody(selector) {
   return m ? m[1] : '';
 }
 
-describe('再生ボタンの明滅 (play-invite)', () => {
+describe('再生ボタンの合図 (play-invite)', () => {
   it('通常時は明滅アニメーションが付く', () => {
     expect(ruleBody('.player-play.play-invite')).toContain('animation: play-invite-pulse');
+  });
+
+  it('合図中はボタン自体の地の色がはっきりした赤になる (両テーマ共通)', () => {
+    const body = ruleBody('.player-play.play-invite');
+    expect(body, 'play-invite のルールがある').not.toBe('');
+    expect(body).toContain('background: #c22f1d');
+    expect(body).toContain('border-color: #c22f1d');
   });
 
   it('視差効果を減らす設定ではアニメーションを止め、静止した朱の輪で合図を残す', () => {
     const body = reducedMotionRuleBody('.player-play.play-invite');
     expect(body, 'reduced-motion 側のルールがある').not.toBe('');
     expect(body).toContain('animation: none');
-    expect(body).toContain('box-shadow: 0 0 0 5px');
-    expect(body).toContain('color-mix(in srgb, var(--primary) 90%');
+    expect(body).toContain('box-shadow: 0 0 0 3px');
+    expect(body).toContain('color-mix(in srgb, var(--primary) 55%');
   });
 });
 
