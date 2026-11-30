@@ -115,14 +115,22 @@ describe('新しい版の通知バー', () => {
 });
 
 describe('管理画面の手動更新ボタン', () => {
-  it('管理画面の最下部に「アプリを最新版に更新」がある', async () => {
+  it('管理画面の先頭に「アプリを最新版に更新」がある', async () => {
     detectNewVersion.mockResolvedValue(false);
     await mountApp();
     findButton(el, '管理').click();
     await flush();
     const btn = findButton(el, 'アプリを最新版に更新');
     expect(btn, '手動の更新ボタンがある').toBeTruthy();
-    expect(btn.closest('.app-update-panel'), '更新パネルの中にある').toBeTruthy();
+    const panel = btn.closest('.app-update-panel');
+    expect(panel, '更新パネルの中にある').toBeTruthy();
+    // フィード追加ボタンや一覧より前に出る (先頭に置いた意味の担保)。
+    const head = el.querySelector('.feed-admin-head');
+    expect(head, 'フィード管理の先頭要素がある').toBeTruthy();
+    expect(
+      panel.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING,
+      '更新パネルがフィード管理より前にある'
+    ).toBeTruthy();
     expect(errors).toEqual([]);
   });
 });

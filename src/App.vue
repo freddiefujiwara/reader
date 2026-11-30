@@ -3702,6 +3702,17 @@ onMounted(async () => {
             >{{ t.label }}</button>
           </div>
 
+          <!-- 新版の通知バーが出ていないときの逃げ道。バナーの
+               「更新」と同じ読み直しを行う。フィード一覧が長く、
+               末尾では届きにくいため管理画面の先頭に置く。 -->
+          <section class="panel app-update-panel">
+            <h2 class="feed-form-title">アプリの更新</h2>
+            <p class="hint">新しい版が配信されていても、開いたままの画面は切り替わりません。最新版に更新すると、いま開いているページをそのまま読み直します。</p>
+            <div class="feed-actions">
+              <button class="ghost" type="button" @click="applyAppUpdate">アプリを最新版に更新</button>
+            </div>
+          </section>
+
           <template v-if="adminTab === 'feeds'">
           <div class="feed-admin-head">
             <!-- タイムラインへはヘッダーのブランド (ホームボタン) で戻る。 -->
@@ -4047,16 +4058,6 @@ onMounted(async () => {
               </div>
             </template>
             <p v-if="shareError" class="error">{{ shareError }}</p>
-          </section>
-
-          <!-- 新版の通知バーが出ていないときの逃げ道。バナーの
-               「更新」と同じ読み直しを行う。 -->
-          <section class="panel app-update-panel">
-            <h2 class="feed-form-title">アプリの更新</h2>
-            <p class="hint">新しい版が配信されていても、開いたままの画面は切り替わりません。最新版に更新すると、いま開いているページをそのまま読み直します。</p>
-            <div class="feed-actions">
-              <button class="ghost" type="button" @click="applyAppUpdate">アプリを最新版に更新</button>
-            </div>
           </section>
 
         </template>
