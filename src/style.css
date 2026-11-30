@@ -1207,11 +1207,13 @@ button.ghost.active {
 
 /* 視差効果を減らす設定では明滅を止めるが、合図自体は消さず、
    動きのない朱の輪を静止表示にする (アニメーションだけ止める
-   と、復元に気づく手がかりが何も残らなかった)。 */
+   と、復元に気づく手がかりが何も残らなかった)。ボタン自体が
+   朱系で塗られているため、輪は太く・濃くして暗い背景でも
+   判別できるようにする (3px / 55% では実機で気づけなかった)。 */
 @media (prefers-reduced-motion: reduce) {
   .player-play.play-invite {
     animation: none;
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 55%, transparent);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--primary) 90%, transparent);
   }
 }
 

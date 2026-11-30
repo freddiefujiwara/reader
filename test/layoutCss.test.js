@@ -175,8 +175,8 @@ describe('再生ボタンの明滅 (play-invite)', () => {
     const body = reducedMotionRuleBody('.player-play.play-invite');
     expect(body, 'reduced-motion 側のルールがある').not.toBe('');
     expect(body).toContain('animation: none');
-    expect(body).toContain('box-shadow: 0 0 0 3px');
-    expect(body).toContain('var(--primary)');
+    expect(body).toContain('box-shadow: 0 0 0 5px');
+    expect(body).toContain('color-mix(in srgb, var(--primary) 90%');
   });
 });
 
