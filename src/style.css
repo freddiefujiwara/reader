@@ -1185,6 +1185,32 @@ button.ghost.active {
   fill: currentColor;
 }
 
+/* 更新後の復元で「更新前に再生中だった」エピソードに戻った
+   ときだけ再生ボタンに付く明滅。読み直し直後は自動再生でき
+   ないため、地の色 (朱) の影の輪をゆっくり広げて、本人の
+   タップを穏やかに促す。再生が始まるとクラスごと外れる。 */
+.player-play.play-invite {
+  animation: play-invite-pulse 1.8s ease-out infinite;
+}
+
+@keyframes play-invite-pulse {
+  0% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary) 45%, transparent);
+  }
+  70% {
+    box-shadow: 0 0 0 12px transparent;
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .player-play.play-invite {
+    animation: none;
+  }
+}
+
 /* データ待ちの間、再生/一時停止アイコンの代わりに出す読み込み表示。
    blog の音楽プレイヤーに合わせ、回転するリングではなく文字の
    「…」をそのまま出す (アニメーションなし)。 */
