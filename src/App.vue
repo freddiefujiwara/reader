@@ -3702,12 +3702,14 @@ onMounted(async () => {
             >{{ t.label }}</button>
           </div>
 
-          <!-- 新版の通知バーが出ていないときの逃げ道。バナーの
-               「更新」と同じ読み直しを行う。フィード一覧が長く、
-               末尾では届きにくいため管理画面の先頭に置く。 -->
-          <section class="panel app-update-panel">
+          <!-- 新版があると判定されたときだけ出す。自動バナーと
+               同じ判定 (updateAvailable) に連動し、最新版のときと
+               判定できないときはバナーもこのパネルも出さない。
+               フィード一覧が長く、末尾では届きにくいため管理画面
+               の先頭に置く。 -->
+          <section v-if="updateAvailable" class="panel app-update-panel">
             <h2 class="feed-form-title">アプリの更新</h2>
-            <p class="hint">新しい版が配信されていても、開いたままの画面は切り替わりません。最新版に更新すると、いま開いているページをそのまま読み直します。</p>
+            <p class="hint">新しい版が配信されています。更新すると、いま開いているページをそのまま読み直します。</p>
             <div class="feed-actions">
               <button class="ghost" type="button" @click="applyAppUpdate">アプリを最新版に更新</button>
             </div>
