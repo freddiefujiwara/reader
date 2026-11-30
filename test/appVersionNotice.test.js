@@ -1,7 +1,7 @@
 // 新しい版の通知 (versionCheck) のコンポーネントテスト。
 // versionCheck だけをモックし、実際の App をマウントして、
-// 新版があるときだけ画面上部にバーが出ることと、管理画面の
-// 更新パネルも同じ判定のときだけ出ることを固定する。
+// 新版があるときだけ画面上部にバーが出ることと、管理画面には
+// 更新パネルを出さない (通知はバーに一本化した) ことを固定する。
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp, nextTick } from 'vue';
 import { flushUntil } from './helpers/flush.js';
@@ -114,28 +114,20 @@ describe('新しい版の通知バー', () => {
   });
 });
 
-describe('管理画面の手動更新ボタン', () => {
-  it('新版があるとき、管理画面の先頭に「アプリを最新版に更新」がある', async () => {
+describe('管理画面に更新パネルは出ない', () => {
+  it('新版があっても管理画面に更新パネルは出ない (バーは出る)', async () => {
     detectNewVersion.mockResolvedValue(true);
     await mountApp();
     await flushUntil(() => el.querySelector('.update-bar'));
     findButton(el, '管理').click();
     await flush();
-    const btn = findButton(el, 'アプリを最新版に更新');
-    expect(btn, '手動の更新ボタンがある').toBeTruthy();
-    const panel = btn.closest('.app-update-panel');
-    expect(panel, '更新パネルの中にある').toBeTruthy();
-    // フィード追加ボタンや一覧より前に出る (先頭に置いた意味の担保)。
-    const head = el.querySelector('.feed-admin-head');
-    expect(head, 'フィード管理の先頭要素がある').toBeTruthy();
-    expect(
-      panel.compareDocumentPosition(head) & Node.DOCUMENT_POSITION_FOLLOWING,
-      '更新パネルがフィード管理より前にある'
-    ).toBeTruthy();
+    expect(el.querySelector('.update-bar'), '通知バーは出ている').toBeTruthy();
+    expect(findButton(el, 'アプリを最新版に更新'), '更新ボタンはない').toBeFalsy();
+    expect(el.querySelector('.app-update-panel'), '更新パネルはない').toBeNull();
     expect(errors).toEqual([]);
   });
 
-  it('最新版なら管理画面に更新パネルは出ない', async () => {
+  it('最新版でも管理画面に更新パネルは出ない', async () => {
     detectNewVersion.mockResolvedValue(false);
     await mountApp();
     findButton(el, '管理').click();
