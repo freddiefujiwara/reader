@@ -151,7 +151,7 @@ describe('音声URLの取り消し', () => {
 });
 
 describe('未変更フィードの音声URL時刻の更新 (refreshLocalAudioTimestamps)', () => {
-  it('新鮮なURLを持つ記事だけ受け取り時刻が進み、表示側の6時間ルールを抜ける', async () => {
+  it('新鮮なURLを持つ記事だけ受け取り時刻が進み、表示側で stale でなくなる', async () => {
     const OLD_AT = '2026-11-14T00:00:00.000Z';
     const NOW = '2026-11-14T12:00:00.000Z';
     await putLocalArticles([
@@ -160,9 +160,12 @@ describe('未変更フィードの音声URL時刻の更新 (refreshLocalAudioTim
       rec('touch-3', {}),
       rec('touch-4', { feed_id: 'other', audio_url: 'https://example.com/touch-4.mp3', audio_url_at: OLD_AT, audio_stale: false }),
     ]);
-    // 更新前は、touch-1 は受け取りから12時間経っており表示側で消える。
+    // 更新前は、touch-1 は受け取りから12時間経っており、表示側では
+    // URL は残るが stale 扱いになる。
     let rows = await loadLocalArticles();
-    expect(articleRecordToView(rows.find((a) => a.id === 'touch-1'), 'NHK', Date.parse(NOW)).audioUrl).toBe('');
+    const beforeView = articleRecordToView(rows.find((a) => a.id === 'touch-1'), 'NHK', Date.parse(NOW));
+    expect(beforeView.audioUrl).toBe('https://example.com/touch-1.mp3');
+    expect(beforeView.audioStale).toBe(true);
     await refreshLocalAudioTimestamps('nhk', NOW);
     rows = await loadLocalArticles();
     const byId = (id) => rows.find((a) => a.id === id);
@@ -170,9 +173,10 @@ describe('未変更フィードの音声URL時刻の更新 (refreshLocalAudioTim
     expect(byId('touch-2').audio_url_at).toBe(OLD_AT); // 印つきは保持判定の起点を保つ
     expect(byId('touch-3').audio_url_at).toBeUndefined(); // URLが無い記事は触らない
     expect(byId('touch-4').audio_url_at).toBe(OLD_AT); // 他フィードは触らない
-    // 表示側でもURLが戻る (再生ボタンが出る状態)。
-    expect(articleRecordToView(byId('touch-1'), 'NHK', Date.parse(NOW)).audioUrl)
-      .toBe('https://example.com/touch-1.mp3');
+    // 表示側でも stale が解ける (受け取り時刻が進んだため)。
+    const afterView = articleRecordToView(byId('touch-1'), 'NHK', Date.parse(NOW));
+    expect(afterView.audioUrl).toBe('https://example.com/touch-1.mp3');
+    expect(afterView.audioStale).toBe(false);
     await deleteLocalArticles(['touch-1', 'touch-2', 'touch-3', 'touch-4']);
   });
 });

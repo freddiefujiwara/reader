@@ -78,8 +78,8 @@ const rec = (id, feed_id, title, published_at, extra = {}) => ({
 });
 
 // audio_url_at は「最後に新鮮な enclosure を受け取った時刻」で、
-// 表示時に6時間を超えると音声なしとして扱われるため、実行時点の
-// 時刻を入れる。
+// 表示時に6時間を超えると stale (取り直し対象) として扱われるため、
+// 実行時点の時刻を入れる。
 const AUDIO = { audio_url: 'https://example.com/audio.m4a', audio_url_at: new Date().toISOString() };
 
 vi.mock('../src/lib/api.js', () => ({

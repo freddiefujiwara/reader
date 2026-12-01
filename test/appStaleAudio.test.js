@@ -5,7 +5,8 @@
 //   来ればそのURLで、来なければ保持URLで再生する。
 // - 保持URLでの再生が即エラーになったら、音声を取り消して
 //   ボタンが消え、プレイヤーも閉じる。
-// - 表示時点で6時間を超えたURLはボタン自体が出ない。
+// - 表示時点で6時間を超えたURLでも、ボタンは stale として出る
+//   (URL は時間経過では消さない)。
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp, nextTick } from 'vue';
@@ -183,10 +184,13 @@ describe('stale なエピソードの表示', () => {
     expect(errors).toEqual([]);
   });
 
-  it('表示時点で6時間を超えたURLはボタン自体が出ない', async () => {
+  it('表示時点で6時間を超えたURLでも、ボタンは stale として出る', async () => {
     await seedStale(hoursAgoIso(7));
     await mountApp();
-    expect(el.querySelector('.play-btn')).toBeNull();
+    const btn = el.querySelector('.play-btn');
+    expect(btn, '再生ボタンが出る').toBeTruthy();
+    expect(btn.querySelector('.play-btn-badge'), '印のドットが出る').toBeTruthy();
+    expect(btn.getAttribute('aria-label')).toContain('古くなっています');
     expect(errors).toEqual([]);
   });
 });
