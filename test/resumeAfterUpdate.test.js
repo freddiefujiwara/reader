@@ -1,6 +1,8 @@
 // アプリ更新後のプレイヤー復元レコード (resumeAfterUpdate) の
 // 単体テスト。保存・読み戻し・一度きりの消費 (take) と、壊れた
-// 値への耐性を固定する。
+// 値への耐性を固定する。キュー復元用の ID 列 (queueIds /
+// playedIds / historyIds) は、旧形式の記録 (列が無い) でも空配列
+// として読み戻せること、不正な要素が落とされることも固定する。
 import { describe, it, expect } from 'vitest';
 import {
   resumeAfterUpdateKey,
@@ -41,6 +43,82 @@ describe('save/load', () => {
       position: 300,
       wasPlaying: true,
       savedAt: 1764546000000,
+      queueIds: [],
+      playedIds: [],
+      historyIds: [],
+    });
+  });
+
+  it('ID 列 (キュー・再生済み・履歴) を含めて保存・読み戻しできる', () => {
+    const s = fakeStorage();
+    saveResumeAfterUpdate(
+      {
+        episodeId: 'ep-1',
+        position: 300,
+        wasPlaying: true,
+        savedAt: 1764546000000,
+        queueIds: ['ep-1', 'ep-2', 'ep-3'],
+        playedIds: ['ep-1'],
+        historyIds: ['ep-2', 'ep-1'],
+      },
+      s,
+      {}
+    );
+    const rec = loadResumeAfterUpdate(s, {});
+    expect(rec.queueIds).toEqual(['ep-1', 'ep-2', 'ep-3']);
+    expect(rec.playedIds).toEqual(['ep-1']);
+    expect(rec.historyIds).toEqual(['ep-2', 'ep-1']);
+  });
+
+  it('ID 列の不正な値 (配列でない・文字列でない要素・重複・空文字列) は落とされる', () => {
+    const s = fakeStorage();
+    saveResumeAfterUpdate(
+      {
+        episodeId: 'ep-1',
+        queueIds: 'ep-1,ep-2',
+        playedIds: ['ep-1', 42, null, 'ep-1', '', 'ep-2'],
+        historyIds: undefined,
+      },
+      s,
+      {}
+    );
+    const rec = loadResumeAfterUpdate(s, {});
+    expect(rec.queueIds).toEqual([]);
+    expect(rec.playedIds).toEqual(['ep-1', 'ep-2']);
+    expect(rec.historyIds).toEqual([]);
+  });
+
+  it('読み戻し側でも ID 列の不正な要素は落とされる', () => {
+    const s = fakeStorage();
+    s.setItem(
+      'reader:resume-after-update:v1',
+      JSON.stringify({
+        episodeId: 'ep-1',
+        position: 10,
+        queueIds: ['ep-1', { id: 'ep-2' }, 'ep-2', 'ep-2'],
+        playedIds: 7,
+      })
+    );
+    const rec = loadResumeAfterUpdate(s, {});
+    expect(rec.queueIds).toEqual(['ep-1', 'ep-2']);
+    expect(rec.playedIds).toEqual([]);
+    expect(rec.historyIds).toEqual([]);
+  });
+
+  it('旧形式の記録 (ID 列が無い) は空配列として読み戻せる', () => {
+    const s = fakeStorage();
+    s.setItem(
+      'reader:resume-after-update:v1',
+      JSON.stringify({ episodeId: 'ep-1', position: 10, wasPlaying: true, savedAt: 1764546000000 })
+    );
+    expect(loadResumeAfterUpdate(s, {})).toEqual({
+      episodeId: 'ep-1',
+      position: 10,
+      wasPlaying: true,
+      savedAt: 1764546000000,
+      queueIds: [],
+      playedIds: [],
+      historyIds: [],
     });
   });
 

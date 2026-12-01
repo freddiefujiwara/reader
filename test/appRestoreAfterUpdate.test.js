@@ -16,6 +16,11 @@
 //   false (一時停止で更新) では付かない。
 // - レコードは一度きりで消費される。エピソードが端末内に
 //   無ければ、レコードだけ消えて通常起動する。
+// - キューもレコードの ID 列から復元される (順序どおり、端末
+//   内にあり音声URLを持つものだけ)。旧形式の記録 (ID 列が
+//   無い) では従来どおり復元曲1件のキューに倒れる。ラウンド
+//   の再生済みと再生履歴も戻る (シャッフルの送り先と「前へ」
+//   で確かめる)。
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp, nextTick } from 'vue';
@@ -52,6 +57,8 @@ const rec = (id, title, published_at, audio_url, play_pos = 0) => ({
 });
 const EP1 = rec('ep-1', 'エピソード1', '2026-11-14T00:00:00.000Z', 'https://example.com/ep1.mp3');
 const EP2 = rec('ep-2', 'エピソード2', '2026-11-13T00:00:00.000Z', 'https://example.com/ep2.mp3');
+const EP3 = rec('ep-3', 'エピソード3', '2026-11-12T00:00:00.000Z', 'https://example.com/ep3.mp3');
+const EP3_NO_AUDIO = rec('ep-3', 'エピソード3', '2026-11-12T00:00:00.000Z', '');
 
 const RECORD_KEY = 'reader:resume-after-update:v1';
 
@@ -211,6 +218,11 @@ describe('更新時の復元レコード', () => {
     expect(record.position).toBe(900);
     expect(record.wasPlaying).toBe(true);
     expect(Number.isFinite(record.savedAt)).toBe(true);
+    // キュー (表示順の再生可能な記事)・再生済み・履歴の ID 列も
+    // 一緒に書かれる (復元時に更新前の続きへ戻すため)。
+    expect(record.queueIds).toEqual(['ep-1', 'ep-2']);
+    expect(record.playedIds).toEqual(['ep-1']);
+    expect(record.historyIds).toEqual(['ep-1']);
     // 通常の再生位置保存 (DB の play_pos) も行われている。
     const saved = (await loadLocalArticles()).find((r) => r.id === 'ep-1');
     expect(saved.play_pos).toBe(900);
@@ -349,6 +361,125 @@ describe('起動時の復元', () => {
     expect(el.querySelectorAll('.article-card').length, '記事カードは通常どおり出る').toBe(2);
     expect(el.querySelector('.player-bar')).toBeNull();
     expect(localStorage.getItem(RECORD_KEY)).toBeNull();
+    expect(errors).toEqual([]);
+  });
+});
+
+describe('起動時のキュー復元', () => {
+  it('queueIds の順序どおりにキューが復元され、「次へ」がその順で進む', async () => {
+    await seed([{ ...EP1 }, { ...EP2 }, { ...EP3 }]);
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({
+        episodeId: 'ep-1', position: 0, wasPlaying: false, savedAt: Date.now(),
+        queueIds: ['ep-1', 'ep-2', 'ep-3'], playedIds: ['ep-1'], historyIds: ['ep-1'],
+      })
+    );
+    await mountApp();
+
+    const bar = el.querySelector('.player-bar');
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード1');
+    bar.querySelector('.player-next').click();
+    await flush();
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード2');
+    expect(deckWithSrc('https://example.com/ep2.mp3'), 'EP2 が要素に載る').toBeTruthy();
+    bar.querySelector('.player-next').click();
+    await flush();
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード3');
+    expect(errors).toEqual([]);
+  });
+
+  it('キューから、端末内に無い ID と音声URLの無い記事は落ちる', async () => {
+    await seed([{ ...EP1 }, { ...EP2 }, { ...EP3_NO_AUDIO }]);
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({
+        episodeId: 'ep-1', position: 0, wasPlaying: false, savedAt: Date.now(),
+        queueIds: ['ep-1', 'missing-ep', 'ep-3', 'ep-2'], playedIds: ['ep-1'], historyIds: ['ep-1'],
+      })
+    );
+    await mountApp();
+
+    const bar = el.querySelector('.player-bar');
+    bar.querySelector('.player-next').click();
+    await flush();
+    // ep-3 (音声URLなし) を飛ばして ep-2 へ進む。
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード2');
+    expect(deckWithSrc('https://example.com/ep3.mp3')).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  it('queueIds の無い旧形式の記録では、復元曲1件のキューに倒れる', async () => {
+    await seed();
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({ episodeId: 'ep-1', position: 0, wasPlaying: false, savedAt: Date.now() })
+    );
+    await mountApp();
+
+    const bar = el.querySelector('.player-bar');
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード1');
+    bar.querySelector('.player-next').click();
+    await flush();
+    // キューが1件だけなので、「次へ」でも同じ曲のまま (EP2 へは進まない)。
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード1');
+    expect(deckWithSrc('https://example.com/ep2.mp3')).toBeUndefined();
+    expect(errors).toEqual([]);
+  });
+
+  it('playedIds が復元され、シャッフルの自動送りで再生済みが避けられる', async () => {
+    await seed([{ ...EP1 }, { ...EP2 }, { ...EP3 }]);
+    localStorage.setItem('reader:player-mode:v1', '{"shuffle":true,"repeat":"none"}');
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({
+        episodeId: 'ep-1', position: 0, wasPlaying: false, savedAt: Date.now(),
+        queueIds: ['ep-1', 'ep-2', 'ep-3'], playedIds: ['ep-1', 'ep-2'], historyIds: ['ep-1'],
+      })
+    );
+    await mountApp();
+
+    const bar = el.querySelector('.player-bar');
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード1');
+    const audio = deckWithSrc('https://example.com/ep1.mp3');
+    audio.duration = 1800;
+    audio.dispatchEvent(new window.Event('loadedmetadata'));
+    await flush();
+    bar.querySelector('.player-play').click();
+    await flush();
+    expect(audio.paused, '再生が始まる').toBe(false);
+    audio.dispatchEvent(new window.Event('playing'));
+    await flush();
+
+    // 終了すると、未再生の ep-3 だけが候補に残るため、送り先は
+    // 確定的に ep-3 になる (再生済みの ep-2 へは進まない)。
+    audio.ended = true;
+    audio.paused = true;
+    audio.dispatchEvent(new window.Event('ended'));
+    await flush();
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード3');
+    expect(errors).toEqual([]);
+  });
+
+  it('historyIds が復元され、シャッフルの「前へ」が履歴をたどる', async () => {
+    await seed([{ ...EP1 }, { ...EP2 }, { ...EP3 }]);
+    localStorage.setItem('reader:player-mode:v1', '{"shuffle":true,"repeat":"none"}');
+    localStorage.setItem(
+      RECORD_KEY,
+      JSON.stringify({
+        episodeId: 'ep-2', position: 0, wasPlaying: false, savedAt: Date.now(),
+        queueIds: ['ep-1', 'ep-2', 'ep-3'], playedIds: ['ep-2'], historyIds: ['ep-3', 'ep-2'],
+      })
+    );
+    await mountApp();
+
+    const bar = el.querySelector('.player-bar');
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード2');
+    bar.querySelector('.player-prev').click();
+    await flush();
+    // 履歴の直前 (ep-3) へ戻る。履歴が無ければ順序の前 (ep-1) に
+    // なるので、戻り先で復元の有無が区別できる。
+    expect(bar.querySelector('.player-title').textContent).toBe('エピソード3');
     expect(errors).toEqual([]);
   });
 });

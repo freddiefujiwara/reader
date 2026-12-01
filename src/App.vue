@@ -3467,7 +3467,9 @@ function applyAppUpdate() {
 // (savePlayPos) も行ったうえで、そのメモリ上の最新値を
 // レコードへ持たせる (DB への書き込みは非同期で、遷移までに
 // 間に合わないことがあるため、復元ではレコードの位置を正と
-// する)。プレイヤーが空なら何も残さない。
+// する)。再生キュー・ラウンドの再生済み・再生履歴も ID 列で
+// 一緒に残し、復元時に更新前の続きとして戻せるようにする。
+// プレイヤーが空なら何も残さない。
 function savePlayerResumeRecord() {
   const ep = currentEpisode.value;
   if (!ep) return;
@@ -3477,6 +3479,9 @@ function savePlayerResumeRecord() {
     position: playPosMemory.get(ep.id) || 0,
     wasPlaying: isPlaying.value,
     savedAt: Date.now(),
+    queueIds: playQueue.value.map((a) => a.id),
+    playedIds: [...playedInRound],
+    historyIds: [...playHistory],
   });
 }
 
@@ -3500,11 +3505,33 @@ function restorePlayerAfterUpdate() {
   // 遷移に間に合わなかった場合に古いことがある)。開始時の
   // 位置引き直しはメモリ側が優先されるため、そこへ載せる。
   playPosMemory.set(ep.id, record.position);
-  // キューは復元した1件だけの最小構成にする (このあと本人が
-  // 再生すれば、その曲が終わると末尾として止まる)。
-  playQueue.value = [ep];
-  playedInRound = new Set([ep.id]);
+  // キューもレコードの ID 列から再構成する (順序どおりに、端末
+  // 内にあり音声URLを持つものだけ)。再構成したキューに復元曲
+  // が含まれなければ (旧形式の記録など)、従来どおり復元曲1件
+  // だけの最小構成に倒す。キューが1件だけだと、全体繰り返し
+  // では同じ曲を繰り返してしまうため (2026-12-02 の実機障害)、
+  // この再構成が要る。再生済みは再構成キューとの積集合に復元
+  // 曲を加えたもの、再生履歴はレコードの列をそのまま戻す。
+  const byId = new Map(state.value.articles.map((a) => [a.id, a]));
+  const queue = [];
+  for (const id of record.queueIds) {
+    const a = byId.get(id);
+    if (a && a.audioUrl) queue.push(a);
+  }
+  if (queue.some((a) => a.id === ep.id)) {
+    playQueue.value = queue;
+    const inQueue = new Set(queue.map((a) => a.id));
+    playedInRound = new Set(record.playedIds.filter((id) => inQueue.has(id)));
+    playedInRound.add(ep.id);
+  } else {
+    playQueue.value = [ep];
+    playedInRound = new Set([ep.id]);
+  }
   loadEpisode(ep, { autoplay: false });
+  // 再生履歴は更新時点のものへ戻す。loadEpisode が復元曲を履歴
+  // へ積むため、読み込みの後に上書きする (下の明滅の付け直しと
+  // 同じ理由)。
+  playHistory = [...record.historyIds];
   // 更新前に再生中だったときだけ、再生ボタンに明滅を付けて
   // 「押して続きを聞いて」と促す (loadEpisode が落とした
   // あとに付け直す)。一時停止で更新した場合は付けない。
