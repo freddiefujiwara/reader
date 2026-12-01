@@ -23,14 +23,14 @@ export const MAX_ARTICLES = 5000;
 export const TOMBSTONE_RETENTION_DAYS = 180;
 export const MAX_TOMBSTONES = 20000;
 
-// 音声URLの保持期限。reader-gas は抽出から5時間以内のエントリにだけ
-// enclosure を付けるが、ストリームURL自体は抽出から約6時間は有効な
-// ことが多い。背景更新で enclosure が来なくなっても、最後に新鮮な
-// enclosure を受け取ってから6時間までは URL を保持し (stale の印を
-// 付ける)、6時間を超えたら消す。なおこの6時間は「最後に新鮮なURLを
-// 受け取った時点」からの概算で、本当の失効 (抽出時点から約6時間)
-// は最大で約1時間早い場合がある。その場合は再生タップ時のエラーで
-// 取り消す (App.vue の error ハンドラ)。
+// 音声URLの stale (古いURL) 判定の閾値。reader-gas は抽出から5時間
+// 以内のエントリにだけ enclosure を付けるが、再生は中継経由で、
+// URL 自体は時間経過では失効しない。そのため URL は経過時間では
+// 消さず、最後に新鮮な enclosure を受け取ってからこの時間を過ぎた
+// ものは表示側で stale として扱う (ボタンは出したまま、再生タップ
+// 時にフィードを取り直してから再生する。App.vue の
+// startStaleEpisode)。取り込み側も、enclosure が来なければ経過
+// 時間によらず URL を保持して印を立てる。
 export const AUDIO_URL_KEEP_MS = 6 * 60 * 60 * 1000;
 
 export function localDbName(env) {
@@ -63,9 +63,9 @@ async function resolveEntryIds(entries, feedId) {
 // 既存レコードと新しいエントリから、音声まわりのフィールド
 // (audio_url / audio_url_at / audio_stale / duration_sec) を決める。
 // - 新鮮な enclosure が来た: URL と受け取り時刻を更新し、印を下ろす。
-// - enclosure が来なかった: 既存URLが「最後に新鮮なURLを受け取った
-//   時点」から6時間未満なら保持して印を立てる (ボタンは消さない)。
-//   6時間以上なら消す (ボタンが消えるのはこの時点)。
+// - enclosure が来なかった: 経過時間によらず既存URLを保持して印を
+//   立てる (ボタンは消さない)。受け取り時刻は進めない (最後に新鮮な
+//   URLを受け取った時点のままにし、表示側の stale 判定の起点にする)。
 // - 既存レコードに受け取り時刻が無い (この仕組みより前のデータ):
 //   一度だけ猶予として受け取り時刻を今回に置き、印を立てて保持する。
 // 長さ (duration_sec) は enclosure と一緒に来るものなので、保持する
@@ -99,20 +99,11 @@ function resolveAudioFields(prev, entry, fetchedAtIso) {
       duration_sec: keptDuration,
     };
   }
-  const fetchedAtMs = Date.parse(fetchedAtIso) || Date.now();
-  if (fetchedAtMs - prevAtMs < AUDIO_URL_KEEP_MS) {
-    return {
-      audio_url: prevUrl,
-      audio_url_at: prev.audio_url_at,
-      audio_stale: true,
-      duration_sec: keptDuration,
-    };
-  }
   return {
-    audio_url: '',
-    audio_url_at: '',
-    audio_stale: false,
-    duration_sec: entry.durationSec ?? null,
+    audio_url: prevUrl,
+    audio_url_at: prev.audio_url_at,
+    audio_stale: true,
+    duration_sec: keptDuration,
   };
 }
 
@@ -449,21 +440,18 @@ export function pruneTransferredState(transfer, keepFeedIds) {
 }
 
 // DB レコードを表示用 (listState が扱う camelCase 形) へ変換する。
-// 音声URLは、最後に新鮮な enclosure を受け取ってから6時間以上経って
-// いれば、次回の背景更新を待たずにここで音声なしとして扱う
-// (ボタンが出ない)。6時間未満で印 (audio_stale) が立っているものは、
-// URL を保持したまま audioStale として出す。
+// 音声URLは経過時間では落とさない。印 (audio_stale) が立っている
+// ものと、最後に新鮮な enclosure を受け取ってから6時間以上経った
+// ものは、URL を保持したまま audioStale として出す (再生タップ時に
+// フィードを取り直してから再生する)。
 export function articleRecordToView(record, feedTitle, nowMs = Date.now()) {
   const rawUrl = record.audio_url || '';
   const atMs = Date.parse(record.audio_url_at || '');
-  let audioUrl = rawUrl;
+  const audioUrl = rawUrl;
   let audioStale = false;
   if (rawUrl) {
-    if (Number.isFinite(atMs) && nowMs - atMs >= AUDIO_URL_KEEP_MS) {
-      audioUrl = '';
-    } else {
-      audioStale = !!record.audio_stale;
-    }
+    audioStale = !!record.audio_stale
+      || (Number.isFinite(atMs) && nowMs - atMs >= AUDIO_URL_KEEP_MS);
   }
   return {
     id: record.id,
@@ -754,11 +742,11 @@ export function clearLocalArticleAudio(id) {
 // フィードについて、音声URLの受け取り時刻だけを今へ進める。
 // 同じ XML を取り込み直しても、新鮮な enclosure が付いた記事は
 // 同じ URL で受け取り時刻だけが更新される (resolveAudioFields)
-// ため、その時刻更新だけを行う。省いたままだと、表示側の
-// 6時間ルール (articleRecordToView) で、XML が変わらない
-// フィードの再生ボタンが6時間後に全部消えてしまう。
+// ため、その時刻更新だけを行う。省いたままだと、表示側の stale
+// 判定 (articleRecordToView) で、XML が変わらないフィードの音声が
+// 一律に古い扱いになり、再生のたびに取り直しが走ってしまう。
 // 印 (audio_stale) が立っているレコードは、最後に新鮮なURLを
-// 受け取った時点が保持判定の起点のままなので触らない
+// 受け取った時点が stale 判定の起点のままなので触らない
 // (取り込み側の保持判定と同じ)。
 export async function refreshLocalAudioTimestamps(feedId, fetchedAtIso) {
   const db = await openLocalDb();

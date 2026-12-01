@@ -270,17 +270,20 @@ describe('planUpserts の音声URL保持 (stale)', () => {
     expect(record.duration_sec).toBe(321);
     expect(record.play_pos).toBe(10);
   });
-  it('6時間以上経っていたら URL を消す', async () => {
+  it('6時間以上経っていても URL は消さず、印を立てて保持する (時刻は進めない)', async () => {
     const existing = await existingWithAudio({ audio_url_at: AT_7H_AGO });
     const [record] = await planUpserts(existing, [entry('g1')], FEED, FETCHED);
-    expect(record.audio_url).toBe('');
-    expect(record.audio_url_at).toBe('');
-    expect(record.audio_stale).toBe(false);
+    expect(record.audio_url).toBe('https://example.com/g1.mp3');
+    expect(record.audio_url_at).toBe(AT_7H_AGO);
+    expect(record.audio_stale).toBe(true);
+    expect(record.duration_sec).toBe(321);
   });
-  it('ちょうど6時間で消え、6時間未満では保持する (境界)', async () => {
+  it('ちょうど6時間でも6時間未満でも、URL を保持し印を立てる (境界で変わらない)', async () => {
     const just6h = await existingWithAudio({ audio_url_at: '2026-11-13T19:00:00.000Z' });
-    const [dropped] = await planUpserts(just6h, [entry('g1')], FEED, FETCHED);
-    expect(dropped.audio_url).toBe('');
+    const [at6h] = await planUpserts(just6h, [entry('g1')], FEED, FETCHED);
+    expect(at6h.audio_url).toBe('https://example.com/g1.mp3');
+    expect(at6h.audio_url_at).toBe('2026-11-13T19:00:00.000Z');
+    expect(at6h.audio_stale).toBe(true);
     const justUnder = await existingWithAudio({ audio_url_at: '2026-11-13T19:00:00.001Z' });
     const [kept] = await planUpserts(justUnder, [entry('g1')], FEED, FETCHED);
     expect(kept.audio_url).toBe('https://example.com/g1.mp3');
@@ -295,14 +298,16 @@ describe('planUpserts の音声URL保持 (stale)', () => {
     expect(record.audio_url_at).toBe(FETCHED);
     expect(record.audio_stale).toBe(true);
     // 猶予は一度だけ: 次の取り込み (2時間後) では時刻は進まず保持され、
-    // さらにその6時間後には消える。
+    // さらに時間が経っても消えず、印つきで保持され続ける。
     const later = '2026-11-14T03:00:00.000Z';
     const [kept] = await planUpserts({ [record.id]: record }, [entry('g1')], FEED, later);
     expect(kept.audio_url_at).toBe(FETCHED);
     expect(kept.audio_url).toBe('https://example.com/g1.mp3');
     const muchLater = '2026-11-14T08:00:00.000Z';
-    const [gone] = await planUpserts({ [record.id]: kept }, [entry('g1')], FEED, muchLater);
-    expect(gone.audio_url).toBe('');
+    const [stillKept] = await planUpserts({ [record.id]: kept }, [entry('g1')], FEED, muchLater);
+    expect(stillKept.audio_url).toBe('https://example.com/g1.mp3');
+    expect(stillKept.audio_url_at).toBe(FETCHED);
+    expect(stillKept.audio_stale).toBe(true);
   });
   it('もともと音声が無い記事は空のまま', async () => {
     const id = await articleId('nhk', 'g1');
@@ -320,7 +325,7 @@ describe('planUpserts の音声URL保持 (stale)', () => {
   });
 });
 
-describe('articleRecordToView の音声の期限切れ', () => {
+describe('articleRecordToView の音声の stale 判定', () => {
   const T0 = Date.parse('2026-11-14T00:00:00.000Z');
   const base = {
     id: 'v', feed_id: 'pod', title: 'ep', link: 'https://example.com/ep',
@@ -335,11 +340,17 @@ describe('articleRecordToView の音声の期限切れ', () => {
     expect(view.audioStale).toBe(true);
     expect(view.audioUrlAt).toBe('2026-11-14T00:00:00.000Z');
   });
-  it('6時間以上なら、更新を待たずに音声なしとして扱う', () => {
-    const view = articleRecordToView(base, 'Pod', T0 + 6 * 60 * 60 * 1000);
-    expect(view.audioUrl).toBe('');
+  it('6時間以上でも URL は落とさず、経過時間から stale として出す (印が無くても)', () => {
+    const view = articleRecordToView({ ...base, audio_stale: false }, 'Pod', T0 + 6 * 60 * 60 * 1000);
+    expect(view.audioUrl).toBe('https://example.com/ep.mp3');
+    expect(view.audioStale).toBe(true);
+    expect(view.audioUrlAt).toBe('2026-11-14T00:00:00.000Z');
+  });
+  it('6時間未満で印も無ければ、新鮮なまま出す', () => {
+    const view = articleRecordToView({ ...base, audio_stale: false }, 'Pod', T0 + 5 * 60 * 60 * 1000);
+    expect(view.audioUrl).toBe('https://example.com/ep.mp3');
     expect(view.audioStale).toBe(false);
-    expect(view.audioUrlAt).toBe('');
+    expect(view.audioUrlAt).toBe('2026-11-14T00:00:00.000Z');
   });
   it('受け取り時刻が無い旧レコードは、印の有無だけがそのまま出る', () => {
     const legacy = { ...base };

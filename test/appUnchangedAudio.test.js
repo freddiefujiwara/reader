@@ -1,10 +1,10 @@
-// 未変更フィードの取り込み省略と、音声URLの6時間ルールの相互作用
+// 未変更フィードの取り込み省略と、音声URLの stale 判定の相互作用
 // (App.vue + localDb) のコンポーネントテスト。
 // 固定したい振る舞い:
 // - 取得した XML が前回と同じ (unchanged) で取り込みを省いても、
-//   音声URLの受け取り時刻は進み、表示側の6時間ルールで再生ボタン
-//   が消えない (PR #155 の回帰: 省いたままだと、XML が変わらない
-//   フィードのボタンが6時間後に全部消えた)。
+//   音声URLの受け取り時刻は進み、表示側で stale 扱いが解ける
+//   (PR #155 の回帰: 省いたままだと、XML が変わらないフィードの
+//   音声が古いままになり、再生のたびに取り直しが走る)。
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { createApp, nextTick } from 'vue';
@@ -118,7 +118,7 @@ afterEach(() => {
 });
 
 describe('未変更フィードでも音声URLの時刻が進む', () => {
-  it('受け取りから6時間超の記事でも、更新後に再生ボタンが出る', async () => {
+  it('受け取りから6時間超の記事は stale として出て、更新後に印が消える', async () => {
     const staleAt = new Date(Date.now() - 7 * 60 * 60 * 1000).toISOString();
     const existing = await loadLocalArticles();
     if (existing.length) await deleteLocalArticles(existing.map((a) => a.id));
@@ -147,12 +147,15 @@ describe('未変更フィードでも音声URLの時刻が進む', () => {
     app.config.errorHandler = (err) => { errors.push(err); };
     app.mount(el);
 
-    // カードは出るが、当初は6時間ルールで再生ボタンが無い。
+    // カードが出て、当初は受け取りから6時間超のため stale の印つきで
+    // 再生ボタンが出る (URL は時間経過では消さない)。
     await flushUntil(() => el.querySelectorAll('.article-card').length === 1);
-    expect(el.querySelector('.article-card .play-btn')).toBeNull();
+    expect(el.querySelector('.article-card .play-btn'), '再生ボタンが出る').toBeTruthy();
+    expect(el.querySelector('.article-card .play-btn-badge'), '当初は印が出る').toBeTruthy();
 
-    // 背景更新 (unchanged で取り込み省略) が済むと、ボタンが出る。
-    await flushUntil(() => !!el.querySelector('.article-card .play-btn'));
+    // 背景更新 (unchanged で取り込み省略) が済むと、印が消える。
+    await flushUntil(() => !!el.querySelector('.article-card .play-btn')
+      && !el.querySelector('.article-card .play-btn-badge'));
     const row = (await loadLocalArticles()).find((a) => a.id === 'ep-stale');
     expect(row.audio_url_at).not.toBe(staleAt);
     expect(Date.now() - Date.parse(row.audio_url_at)).toBeLessThan(60 * 1000);
