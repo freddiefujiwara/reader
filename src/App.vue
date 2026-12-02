@@ -852,11 +852,16 @@ async function refreshOnce() {
     // たびに試し直す (素材はキャッシュ済みの旧形式一覧のため、
     // キャッシュの上書き前に呼ぶ)。
     await migrateYouTubeChannelUrlIds(feeds);
+    // 端末に記事があるフィードの集合。(b) の内容ハッシュ省略の判定に
+    // 使う。一覧が取れなかったときは null のままにし、省略は従来
+    // どおり効かせる (記事の有無が分からないため)。
+    let feedIdsWithArticles = null;
     if (listOk) {
       await saveLocalFeeds(feeds);
 
       // サーバーの一覧を確認できた場合だけ、削除済みフィードの記事を落とす。
       const records = await loadLocalArticles();
+      feedIdsWithArticles = new Set(records.map((r) => r.feed_id));
       const orphanIds = planOrphanArticles(records, feeds.map((f) => f.id));
       if (orphanIds.length) await deleteLocalArticles(orphanIds);
     }
@@ -878,7 +883,15 @@ async function refreshOnce() {
     // を行う必要があるため省かない。
     const storedHashes = (await getLocalMeta(FEED_CONTENT_HASHES_KEY)) || {};
     const nextHashes = {};
-    feeds.forEach((f) => { if (storedHashes[f.id]) nextHashes[f.id] = storedHashes[f.id]; });
+    feeds.forEach((f) => {
+      if (!storedHashes[f.id]) return;
+      // 端末に記事が1件も無いフィードは、内容が前回と同じでも
+      // ハッシュを渡さず取り込み直す。記事が何らかの理由で消えた
+      // フィードは、内容が変わらない限り「前回と同じ」で省かれ
+      // 続け、二度と戻らなくなってしまうため。
+      if (feedIdsWithArticles && !feedIdsWithArticles.has(f.id)) return;
+      nextHashes[f.id] = storedHashes[f.id];
+    });
     const results = await fetchAllFeeds(
       feeds,
       hasTransfer ? {} : { contentHashFor: (feed) => nextHashes[feed.id] || null }
