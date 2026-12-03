@@ -16,6 +16,7 @@ import {
   saveFeed,
   setStar,
   setStarSettings,
+  syncReadStates,
 } from './lib/api.js';
 import { buildShareUrl, formatShareExpiry } from './lib/shareLink.js';
 import { formatFeedUsage } from './lib/feedStats.js';
@@ -135,6 +136,7 @@ import {
 } from './lib/player.js';
 import { clearPlayerMediaSession, setPlayerMediaSession } from './lib/mediaSession.js';
 import { createEventQueue, createListenTracker } from './lib/eventLog.js';
+import { createReadSync } from './lib/readSync.js';
 
 // 画面に出す件数の初期値と「もっと見る」の増分 (v2 は全件ローカルにあるため、
 // サーバー取得ではなく表示ウィンドウを広げるだけ)。
@@ -972,6 +974,11 @@ async function refreshOnce() {
     const tombPruneIds = planTombstonePrune(await loadLocalTombstones(), pruneNow);
     if (tombPruneIds.length) await deleteLocalTombstones(tombPruneIds);
 
+    // 既読同期 (複数デバイス間)。list の後・画面の読み直しの前に、
+    // 未送信の変更を送ってから他端末の変更を取り込む。失敗しても
+    // 更新自体は続ける (syncNow は例外を投げない)。
+    await readSync.syncNow();
+
     await reloadLocal();
     listError.value = '';
   } catch (e) {
@@ -1085,7 +1092,8 @@ async function goUnreadAll() {
   scrollToTop();
 }
 
-// 既読の付け外しはローカルのみ (サーバーへは送らない)。
+// 既読の付け外し。まずローカルへ書き、変更は outbox 経由で既読同期
+// の対象にする (送信は背景で行い、操作はブロックしない)。
 async function applyRead(article, isRead) {
   if (!isOwner.value) return;
   // 未読のみ表示の間に未読→既読へ遷移したら、そのカードは一覧に
@@ -1108,6 +1116,9 @@ async function applyRead(article, isRead) {
   };
   try {
     await setLocalArticleRead(article.id, isRead, new Date().toISOString());
+    // 書けたら、既読同期を少し遅らせて予約する (連続操作は1回に
+    // まとまる)。
+    readSync.schedule();
   } catch (e) {
     // 書けなかった変更は控えからも落とす (次の読み直しで DB の
     // 中身どおりに戻る。従来の失敗時の振る舞いと同じ)。
@@ -1218,6 +1229,8 @@ async function onMarkAllRead() {
   state.value = markAllReadInList(state.value, state.value.feedId, state.value.category);
   try {
     await markLocalArticlesRead(targetIds, new Date().toISOString());
+    // 書けたら、既読同期を少し遅らせて予約する (applyRead と同じ)。
+    readSync.schedule();
   } catch (e) {
     // 書けなかった変更は控えからも落とす (applyRead と同じ)。
     targetIds.forEach((id) => { pendingReadMarks.delete(id); });
@@ -1233,6 +1246,17 @@ async function onMarkAllRead() {
 // では送らない (サーバー側でも forbidden)。
 const eventQueue = createEventQueue({
   send: (events) => logEvents(session.value.token, events),
+  enabled: () => !!session.value && isOwner.value,
+});
+
+/* ---- 既読同期 (複数デバイス間) ---- */
+
+// 既読の変更は localDb の outbox に積まれ、背景更新・変更直後
+// (10秒デバウンス)・前面復帰のタイミングでサーバーと送受信する
+// (DESIGN-read-sync.md)。読み取り専用では送らない (サーバー側でも
+// forbidden)。同期の失敗は操作を止めない (readSync 側で受ける)。
+const readSync = createReadSync({
+  send: ({ changes, since }) => syncReadStates(session.value.token, { changes, since }),
   enabled: () => !!session.value && isOwner.value,
 });
 
@@ -3466,6 +3490,17 @@ async function maybeCheckForNewVersion() {
   if (await detectNewVersion()) updateAvailable.value = true;
 }
 
+// 前面復帰時の既読同期。版チェックと同じ間引き (5分) で試みる。
+// 実際の送信はオーナーセッションのときだけ (readSync の有効判定)。
+let lastReadSyncAt = 0;
+
+function maybeSyncReadStates() {
+  const now = Date.now();
+  if (now - lastReadSyncAt < VERSION_CHECK_INTERVAL_MS) return;
+  lastReadSyncAt = now;
+  readSync.syncNow();
+}
+
 // その場で最新版へ読み直す。クエリに時刻を付けて遷移し、
 // キャッシュに残った古い HTML を確実に避ける。遷移の前に、
 // プレイヤーで開いているエピソードを復元レコードへ残す
@@ -3565,6 +3600,7 @@ document.addEventListener('visibilitychange', () => {
   // 復帰のたびに見る)。
   recoverPlaybackOnForeground();
   maybeCheckForNewVersion();
+  maybeSyncReadStates();
   if (session.value && view.value === 'timeline' && hiddenAt && Date.now() - hiddenAt > 60_000) {
     hiddenAt = 0;
     refreshInBackground();

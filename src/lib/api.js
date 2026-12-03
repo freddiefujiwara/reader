@@ -121,6 +121,19 @@ export function logEvents(sessionToken, events, opts) {
   return postJson({ action: 'log_events', sessionToken, events }, { retries: 0, ...opts });
 }
 
+// 既読状態の同期 (オーナーセッションのみ。readonly はサーバー側で
+// forbidden)。changes はこの端末の未送信の変更 (最大200件、
+// {article_id, is_read, updated_at})、since は前回 pull の透かし
+// (サーバー側の received_at)。応答の states が他端末の変更、
+// watermark が新しい透かしで、full: true のときは states が全件
+// (透かしが古すぎて差分で追えない場合の突き合わせ直し)。
+// サーバー側の取り込みは変更時刻の新しい方を採る (LWW) ため冪等で、
+// postJson の再試行 (ネットワーク失敗・5xx で1回) はそのまま使う。
+// -> { ok, states, watermark, full }
+export function syncReadStates(sessionToken, { changes = [], since = '' } = {}, opts) {
+  return postJson({ action: 'sync_read_states', sessionToken, changes, since }, opts);
+}
+
 // 共有リンク (マジックリンク) の発行 (オーナーセッションのみ)。
 // リンクは30日有効で、発行するとそれまでのリンクは無効になる。
 // -> { ok, token, expiresAt } (token は平文。この応答でしか得られない)
