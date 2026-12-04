@@ -1538,9 +1538,20 @@ function planNextEpisode(currentId) {
 const playPosMemory = new Map();
 let pendingSeek = 0;
 let lastPosSaveAt = 0;
-// stale なエピソードのタップで、そのフィードだけを取り直している
-// 間の目印 (記事IDの集合)。取り直し中のボタンは読み込み表示にする。
+// stale なエピソードのフィードを背景で取り直している間の目印
+// (記事IDの集合)。現在のエピソードについては再生表示を優先し、
+// この印は対象が現在のエピソードでないときの読み込み表示に使う。
 const audioRefreshingIds = ref(new Set());
+// stale なエピソードを保持URLで即時開始した試行の控え ({ id, seq })。
+// 保持URLで開始できなかった場合に、取り直してから再生する従来
+// 経路へフォールバックするために使う (tryStaleImmediateFallback)。
+// 開始が確認できた・別の読み込みへ移った場合は、id と seq の
+// 照合が外れて自然に無効になる。
+let staleImmediateAttempt = null;
+// stale なエピソードのフィード取り直しの進行中プロミス (記事ID
+// -> Promise)。同じ記事への取り直しを二重に走らせず、フォール
+// バック側が進行中の取り直しの完了を待てるようにする。
+const staleRefreshPromises = new Map();
 // 再生中の要素に載っているURLが「保持していた古いURL (stale)」かと、
 // そのURL自体。要素の error がこのURLに対して起きたときだけ、失効と
 // みなして取り消すために控える (src 差し替え時の遅れて来る error や、
@@ -1814,12 +1825,18 @@ function checkStartWatchdog(blocked = false) {
       // 今の要素自身しかない等) 場合は、そのまま打ち止める。
       queueDiagEvent('start_failed', currentEpisode.value);
       startWatchdog.disarm();
+      // stale な曲の保持URLでの即時開始だった場合は、取り直し
+      // てから再生する従来経路へ落とす (最後の手当て)。
+      tryStaleImmediateFallback();
     }
   } else if (action === 'giveup') {
     // 診断: 再発行・フォールバックでも始まらなかったことを
     // 残す。以後の回復は従来どおりフォアグラウンド復帰時に
     // 委ねる (recover が出れば、そこで復旧したことが分かる)。
     queueDiagEvent('start_failed', currentEpisode.value);
+    // stale な曲の保持URLでの即時開始だった場合は、取り直し
+    // てから再生する従来経路へ落とす (最後の手当て)。
+    tryStaleImmediateFallback();
   }
 }
 
@@ -2433,54 +2450,111 @@ function togglePlay() {
   }
 }
 
-async function toggleEpisode(article) {
+function toggleEpisode(article) {
   if (isCurrentEpisode(article)) {
     togglePlay();
     return;
   }
   if (article.audioStale) {
-    await startStaleEpisode(article);
+    startStaleEpisodeImmediate(article);
     return;
   }
   startEpisode(article);
 }
 
-// stale なエピソード (印つき) を選んだとき: まずそのフィードだけを
-// 取り直してレコードを更新する。新鮮な enclosure が来ていればその
-// URLで再生し、来ていなければ保持しているURL (6時間以内) で再生を
-// 試みる。取り直し自体に失敗しても、保持URLでの試行は行う。
-// 取り直しの結果URLが消えた (6時間を過ぎた) 場合は再生しない
-// (読み直しでボタンも消える)。
-async function startStaleEpisode(article) {
-  if (audioRefreshingIds.value.has(article.id)) return;
+// stale なエピソード (印つき) を選んだとき: 保持しているURLで
+// 即座に再生を始める。タップのジェスチャの有効期間内に play()
+// を出すため、ここでは非同期処理を一切挟まない (従来はフィード
+// の取り直しを await してから開始していたため、ジェスチャが
+// 切れて Safari が play() を NotAllowedError で拒否し、開始
+// チェックの再発行・フォールバック・前面復帰の回復もすべて
+// ジェスチャ外で拒否され続けた。2026-12-05 実機で確認)。
+// フィードの取り直しは背景で並行して行い、新鮮な enclosure が
+// 来たらレコード (audio_url / audio_url_at / audio_stale) だけを
+// 更新する。再生中の要素の src は差し替えない (YouTube の
+// enclosure は中継URLで、中継側が再生時に最新URLを引くため、
+// 保持URLのままで再生できる)。
+// 保持URLで開始できなかった場合 (要素のエラー・開始チェック
+// の打ち止め) に限り、取り直してから再生する従来経路へ落ちる
+// (tryStaleImmediateFallback)。
+function startStaleEpisodeImmediate(article) {
+  staleImmediateAttempt = { id: article.id, seq: -1 };
+  startEpisode(article);
+  staleImmediateAttempt.seq = episodeLoadSeq;
+  // 背景の取り直しは await しない (失敗しても再生は続く)。
+  refreshStaleAudio(article);
+}
+
+// stale なエピソードのフィードだけを取り直し、レコードを更新
+// する。同じ記事への取り直しが進行中なら、その完了を待つ
+// プロミスを返す (二重に取得しない)。取り直し自体に失敗して
+// も、保持URLでの再生は続くため、ここでは何もしない。
+function refreshStaleAudio(article) {
+  const inFlight = staleRefreshPromises.get(article.id);
+  if (inFlight) return inFlight;
+  const feed = state.value.feeds.find((f) => f.id === article.feedId);
+  if (!feed) return Promise.resolve();
   audioRefreshingIds.value = new Set(audioRefreshingIds.value).add(article.id);
-  try {
-    const feed = state.value.feeds.find((f) => f.id === article.feedId);
-    if (feed) {
+  const promise = (async () => {
+    try {
       const result = await fetchOneFeed(feed);
       if (result.ok) {
         await ingestFeedArticles(result.feed, result.entries, new Date().toISOString(), null);
         await reloadLocal();
       }
+    } catch {
+      // 取り直せなくても保持URLで試すため、ここでは何もしない。
+    } finally {
+      const next = new Set(audioRefreshingIds.value);
+      next.delete(article.id);
+      audioRefreshingIds.value = next;
+      staleRefreshPromises.delete(article.id);
     }
-  } catch {
-    // 取り直せなくても保持URLで試すため、ここでは何もしない。
-  } finally {
-    const next = new Set(audioRefreshingIds.value);
-    next.delete(article.id);
-    audioRefreshingIds.value = next;
-  }
+  })();
+  staleRefreshPromises.set(article.id, promise);
+  return promise;
+}
+
+// stale なエピソードの従来経路: 先にフィードを取り直してから
+// 再生する。即時開始 (startStaleEpisodeImmediate) ができなかっ
+// た場合のフォールバック専用で、取り直しの完了を待ってから、
+// 新鮮な enclosure が来ていればそのURLで、来ていなければ保持
+// URLで再生する。取り直しの結果URLが消えた場合は再生しない
+// (読み直しでボタンも消える)。
+async function startStaleEpisode(article) {
+  await refreshStaleAudio(article);
   const fresh = state.value.articles.find((a) => a.id === article.id) || article;
   if (fresh.audioUrl) startEpisode(fresh);
 }
 
-// カードの再生ボタンの aria-label。取り直し中・読み込み中・再生中
-// の状態に、stale (古いURLを保持中) の断りを優先度順に付け分ける。
+// stale な曲を保持URLで即時開始した試行が「開始できなかった」
+// ときに、従来経路 (取り直してから再生) へフォールバックする。
+// 開始チェックの打ち止めと、開始前の失敗処理 (要素のエラー・
+// play() の拒否) から呼ばれる。フォールバックしたら true。
+// 開始が確認できた試行・別の読み込みへ移った試行・本人が止めた
+// 場合は対象にしない。
+function tryStaleImmediateFallback() {
+  const attempt = staleImmediateAttempt;
+  const ep = currentEpisode.value;
+  if (!attempt || !ep || !playWanted) return false;
+  if (ep.id !== attempt.id || attempt.seq !== episodeLoadSeq) return false;
+  if (episodePlayStarted) return false;
+  staleImmediateAttempt = null;
+  const article = state.value.articles.find((a) => a.id === ep.id) || ep;
+  startStaleEpisode(article);
+  return true;
+}
+
+// カードの再生ボタンの aria-label。現在のエピソードについては
+// 再生状態 (読み込み中・一時停止) を最優先にし、背景の取り直し
+// 中と stale (古いURLを保持中) の断りはその次に付け分ける。
+// stale な曲は押せば保持URLで即座に始まり、取り直しは背景で
+// 行われるため、文言もその形に合わせる。
 function playButtonLabel(a) {
-  if (audioRefreshingIds.value.has(a.id)) return '音声URLを取り直しています';
   if (isCurrentEpisode(a) && isLoading.value) return '読み込み中';
   if (isCurrentEpisode(a) && isPlaying.value) return '一時停止';
-  if (a.audioStale) return '再生（音声URLが古くなっています。押すと取り直します）';
+  if (audioRefreshingIds.value.has(a.id)) return '音声URLを取り直しています';
+  if (a.audioStale) return '再生（音声URLが古くなっています）';
   return '再生';
 }
 
@@ -2732,12 +2806,24 @@ function handlePlaybackFailure() {
   if (!ep || endFlowDone) return;
   // 同じ読み込みへの二重の失敗通知では、二重に送らない。
   if (failureHandledForSeq === episodeLoadSeq) return;
+  // stale な曲を保持URLで即時開始した試行が、開始する前に失敗
+  // した場合は、通常の失敗処理 (次へ送る・音声を取り消す) では
+  // なく、取り直してから再生する従来経路へフォールバックする。
+  if (tryStaleImmediateFallback()) {
+    failureHandledForSeq = episodeLoadSeq;
+    return;
+  }
   failureHandledForSeq = episodeLoadSeq;
   isLoading.value = false;
   // 保持していた古いURL (stale) での失敗は、そのURLが失効して
   // いたとみなして記事の音声を取り消す (PR #63)。対象は要素に
-  // 載っている当のURLへの失敗だけに限る。
-  const staleDead = currentSrcStale && !!currentSrcUrl && audio.src === currentSrcUrl;
+  // 載っている当のURLへの失敗だけに限る。レコード側が既に別の
+  // (新鮮な) URLへ進んでいる場合は、そちらまで取り消さない
+  // (背景の取り直しで新鮮な enclosure が届いた後に、再生中の
+  // 古いURLが失敗するケース)。
+  const rec = state.value.articles.find((a) => a.id === ep.id);
+  const staleDead = currentSrcStale && !!currentSrcUrl && audio.src === currentSrcUrl
+    && (!rec || rec.audioUrl === currentSrcUrl);
   if (staleDead) {
     currentSrcStale = false;
     currentSrcUrl = '';
@@ -3904,7 +3990,7 @@ onMounted(async () => {
                 :aria-label="playButtonLabel(a)"
                 @click="toggleEpisode(a)"
               >
-                <span v-if="audioRefreshingIds.has(a.id) || (isCurrentEpisode(a) && isLoading)" class="play-loading" aria-hidden="true">…</span>
+                <span v-if="(audioRefreshingIds.has(a.id) && !isCurrentEpisode(a)) || (isCurrentEpisode(a) && isLoading)" class="play-loading" aria-hidden="true">…</span>
                 <svg v-else-if="isCurrentEpisode(a) && isPlaying" viewBox="0 0 24 24" aria-hidden="true"><path d="M6 5h4v14H6zM14 5h4v14h-4z" /></svg>
                 <svg v-else viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5v14l11-7z" /></svg>
                 <span v-if="a.audioStale" class="play-btn-badge" aria-hidden="true"></span>

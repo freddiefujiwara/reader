@@ -28,9 +28,9 @@ export const MAX_TOMBSTONES = 20000;
 // URL 自体は時間経過では失効しない。そのため URL は経過時間では
 // 消さず、最後に新鮮な enclosure を受け取ってからこの時間を過ぎた
 // ものは表示側で stale として扱う (ボタンは出したまま、再生タップ
-// 時にフィードを取り直してから再生する。App.vue の
-// startStaleEpisode)。取り込み側も、enclosure が来なければ経過
-// 時間によらず URL を保持して印を立てる。
+// 時は保持URLで即座に再生を始め、フィードの取り直しは背景で行う。
+// App.vue の startStaleEpisodeImmediate)。取り込み側も、enclosure
+// が来なければ経過時間によらず URL を保持して印を立てる。
 export const AUDIO_URL_KEEP_MS = 6 * 60 * 60 * 1000;
 
 export function localDbName(env) {
