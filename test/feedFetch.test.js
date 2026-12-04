@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { proxyUrl, fetchFeedXml, fetchOneFeed, fetchAllFeeds, URL_FETCH_API_URL, URL_FETCH_TOKEN } from '../src/lib/feedFetch.js';
+import { proxyUrl, fetchFeedXml, fetchOneFeed, fetchAllFeeds, planFetchOrder, fetchPlanForRecord, applyFetchOutcome, FETCH_MODE_REPROBE_MS, URL_FETCH_API_URL, URL_FETCH_TOKEN } from '../src/lib/feedFetch.js';
 
 const XML = '<rss version="2.0"><channel><item><title>t1</title><link>https://example.com/1</link></item></channel></rss>';
 
@@ -207,5 +207,136 @@ describe('fetchFeedXml の境界', () => {
     const fetcher = vi.fn(async () => { throw new TypeError('Load failed'); });
     await expect(fetchFeedXml('https://example.com/f', { fetcher, retryDelayMs: 0 })).rejects.toThrow(TypeError);
     expect(fetcher).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('取得方式の学習 (直接 / プロキシ)', () => {
+  // 直接 (生 URL) とプロキシ (?u= 付き) で応答の形が違うフェイク。
+  // direct はテキスト、proxy は JSON を返す。
+  function dualFetcher({ direct = 'ok', proxy = 'ok' } = {}) {
+    return vi.fn(async (url) => {
+      if (url.includes('?u=')) {
+        if (proxy === 'fail') throw new TypeError('Load failed');
+        return { ok: true, status: 200, json: async () => ({ url: 'x', content: XML, error: null }) };
+      }
+      if (direct === 'fail') throw new TypeError('Load failed');
+      if (direct === 'http500') return { ok: false, status: 500, text: async () => 'err' };
+      return { ok: true, status: 200, text: async () => XML };
+    });
+  }
+  const feed = { id: 'a', url: 'https://example.com/a.xml' };
+  const kinds = (fetcher) => fetcher.mock.calls.map((c) => (c[0].includes('?u=') ? 'proxy' : 'direct'));
+
+  it('planFetchOrder: proxy 印のときだけプロキシを先にし、再探査では直接を先にする', () => {
+    expect(planFetchOrder('proxy', false)).toEqual(['proxy', 'direct']);
+    expect(planFetchOrder('proxy', true)).toEqual(['direct', 'proxy']);
+    expect(planFetchOrder('direct', false)).toEqual(['direct', 'proxy']);
+    expect(planFetchOrder('', false)).toEqual(['direct', 'proxy']);
+    expect(planFetchOrder(null, false)).toEqual(['direct', 'proxy']);
+  });
+
+  it('fetchPlanForRecord: proxy 印で再探査間隔が空いたら probe になる', () => {
+    const now = Date.parse('2026-12-05T00:00:00.000Z');
+    expect(fetchPlanForRecord(null, now)).toEqual({ mode: '', probe: false });
+    expect(fetchPlanForRecord({ mode: 'direct', lastDirectAt: '' }, now)).toEqual({ mode: 'direct', probe: false });
+    const fresh = new Date(now - FETCH_MODE_REPROBE_MS + 1000).toISOString();
+    expect(fetchPlanForRecord({ mode: 'proxy', lastDirectAt: fresh }, now)).toEqual({ mode: 'proxy', probe: false });
+    const stale = new Date(now - FETCH_MODE_REPROBE_MS).toISOString();
+    expect(fetchPlanForRecord({ mode: 'proxy', lastDirectAt: stale }, now)).toEqual({ mode: 'proxy', probe: true });
+    // 直接を試した記録が無ければ再探査する。
+    expect(fetchPlanForRecord({ mode: 'proxy', lastDirectAt: '' }, now)).toEqual({ mode: 'proxy', probe: true });
+  });
+
+  it('applyFetchOutcome: 確定した経路で印を更新し、直接を試した時刻を残す', () => {
+    const iso = '2026-12-05T00:00:00.000Z';
+    expect(applyFetchOutcome(null, { fetchMode: 'direct', directAttempted: true }, iso))
+      .toEqual({ mode: 'direct', lastDirectAt: iso });
+    expect(applyFetchOutcome({ mode: 'direct', lastDirectAt: 'x' }, { fetchMode: 'proxy', directAttempted: true }, iso))
+      .toEqual({ mode: 'proxy', lastDirectAt: iso });
+    // 確定しなかった (プロキシ先行で成功) 場合は印を変えない。
+    expect(applyFetchOutcome({ mode: 'proxy', lastDirectAt: 'x' }, { fetchMode: null, directAttempted: false }, iso))
+      .toEqual({ mode: 'proxy', lastDirectAt: 'x' });
+    // 両方失敗でも、直接を試した時刻だけは進む。
+    expect(applyFetchOutcome({ mode: 'proxy', lastDirectAt: 'x' }, { fetchMode: null, directAttempted: true }, iso))
+      .toEqual({ mode: 'proxy', lastDirectAt: iso });
+  });
+
+  it('直接が成功したらプロキシは叩かず、fetchMode は direct になる', async () => {
+    const fetcher = dualFetcher();
+    const result = await fetchOneFeed(feed, { fetcher, fetchPlanFor: () => ({ mode: '', probe: false }) });
+    expect(result.ok).toBe(true);
+    expect(result.entries.length).toBe(1);
+    expect(result.fetchMode).toBe('direct');
+    expect(result.directAttempted).toBe(true);
+    expect(kinds(fetcher)).toEqual(['direct']);
+  });
+
+  it('直接が失敗してプロキシが成功したら fetchMode は proxy になる', async () => {
+    const fetcher = dualFetcher({ direct: 'fail' });
+    const result = await fetchOneFeed(feed, { fetcher, fetchPlanFor: () => ({ mode: '', probe: false }), retryDelayMs: 0 });
+    expect(result.ok).toBe(true);
+    expect(result.fetchMode).toBe('proxy');
+    expect(kinds(fetcher)).toEqual(['direct', 'proxy']);
+  });
+
+  it('直接が HTTP エラーでもプロキシへフォールバックする', async () => {
+    const fetcher = dualFetcher({ direct: 'http500' });
+    const result = await fetchOneFeed(feed, { fetcher, fetchPlanFor: () => ({ mode: 'direct', probe: false }), retryDelayMs: 0 });
+    expect(result.ok).toBe(true);
+    expect(result.fetchMode).toBe('proxy');
+    expect(kinds(fetcher)).toEqual(['direct', 'proxy']);
+  });
+
+  it('proxy 印ではプロキシを先に試し、成功したら印は確定しない (null)', async () => {
+    const fetcher = dualFetcher();
+    const result = await fetchOneFeed(feed, { fetcher, fetchPlanFor: () => ({ mode: 'proxy', probe: false }) });
+    expect(result.ok).toBe(true);
+    expect(result.fetchMode).toBe(null);
+    expect(result.directAttempted).toBe(false);
+    expect(kinds(fetcher)).toEqual(['proxy']);
+  });
+
+  it('proxy 印でもプロキシが失敗したら直接へフォールバックし、成功すれば direct になる', async () => {
+    const fetcher = dualFetcher({ proxy: 'fail' });
+    const result = await fetchOneFeed(feed, { fetcher, fetchPlanFor: () => ({ mode: 'proxy', probe: false }), retryDelayMs: 0 });
+    expect(result.ok).toBe(true);
+    expect(result.fetchMode).toBe('direct');
+    expect(kinds(fetcher)).toEqual(['proxy', 'proxy', 'direct']);
+  });
+
+  it('再探査 (probe) では proxy 印でも直接を先に試す', async () => {
+    const fetcher = dualFetcher();
+    const result = await fetchOneFeed(feed, { fetcher, fetchPlanFor: () => ({ mode: 'proxy', probe: true }) });
+    expect(result.ok).toBe(true);
+    expect(result.fetchMode).toBe('direct');
+    expect(kinds(fetcher)).toEqual(['direct']);
+  });
+
+  it('両方失敗したら ok:false で、印は確定せず直接試行の事実だけが残る', async () => {
+    const fetcher = dualFetcher({ direct: 'fail', proxy: 'fail' });
+    const result = await fetchOneFeed(feed, { fetcher, fetchPlanFor: () => ({ mode: '', probe: false }), retryDelayMs: 0 });
+    expect(result.ok).toBe(false);
+    expect(result.fetchMode).toBe(null);
+    expect(result.directAttempted).toBe(true);
+  });
+
+  it('計画が無くフィードに印も無ければ、従来どおりプロキシのみで取る', async () => {
+    const fetcher = dualFetcher();
+    const result = await fetchOneFeed(feed, { fetcher });
+    expect(result.ok).toBe(true);
+    expect(result.fetchMode).toBe(null);
+    expect(kinds(fetcher)).toEqual(['proxy']);
+  });
+
+  it('計画が無くてもフィードの印 (fetchMode) があればその順で取る', async () => {
+    const fetcher = dualFetcher();
+    const result = await fetchOneFeed({ ...feed, fetchMode: 'proxy' }, { fetcher });
+    expect(result.ok).toBe(true);
+    expect(kinds(fetcher)).toEqual(['proxy']);
+    const fetcher2 = dualFetcher();
+    const result2 = await fetchOneFeed({ ...feed, fetchMode: 'direct' }, { fetcher: fetcher2 });
+    expect(result2.ok).toBe(true);
+    expect(result2.fetchMode).toBe('direct');
+    expect(kinds(fetcher2)).toEqual(['direct']);
   });
 });

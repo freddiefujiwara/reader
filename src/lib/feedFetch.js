@@ -1,11 +1,17 @@
-// フィード XML の取得。ブラウザから直接取れない (CORS) ため、
-// url-fetch-gas をプロキシとして使う:
+// フィード XML の取得。既定は url-fetch-gas をプロキシとして使う:
 //   GET <exec>?u=<encodeURIComponent(fetchUrl)>&token=<値>
 //   -> { url, content, error } (content がフィード XML の生テキスト)
+// ただしフィードによってはブラウザから直接取れる (CORS の許可が
+// ある) ため、学習済みのフィードは直接取得を先に試し、失敗したら
+// プロキシへ落とす (逆の印なら逆順)。直接が速く、プロキシ側
+// (GAS の UrlFetch) の上限事故にも巻き込まれないのが狙い。
 // 失敗したフィードはその回だけ諦め、ローカルの記事を残す (呼び出し側の判断)。
 import { parseFeedXmlChunked, isCompleteFeedXml } from './feedParse.js';
 import { sha256Hex } from './articleId.js';
 import { withRetry } from './retry.js';
+import { DIRECT_FETCH_TIMEOUT_MS, planFetchOrder } from './fetchMode.js';
+
+export { DIRECT_FETCH_TIMEOUT_MS, FETCH_MODE_REPROBE_MS, planFetchOrder, fetchPlanForRecord, applyFetchOutcome } from './fetchMode.js';
 
 // url-fetch-gas の /exec URL (portfolio-treemap と同じデプロイ)。
 export const URL_FETCH_API_URL =
@@ -51,6 +57,54 @@ export async function fetchFeedXml(fetchUrl, { fetcher = fetch, proxyBase = URL_
   }, { retries, retryDelayMs, isRetryable });
 }
 
+// --- 直接取得とプロキシの使い分け (取得方式の学習) ---
+// 印 (mode) は試す順番のヒントでしかない。どちらの順でも、もう
+// 一方へのフォールバックは必ず残す。順番の決定と学習レコードの
+// 更新は fetchMode.js の純関数が担い、ここは実行だけを行う。
+
+// ブラウザから直接取得し、XML をテキストで返す。失敗はすべて
+// 例外にする (呼び出し側がプロキシへ落とす)。
+async function fetchDirectXml(fetchUrl, { fetcher = fetch, directTimeoutMs = DIRECT_FETCH_TIMEOUT_MS } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), directTimeoutMs);
+  let res;
+  try {
+    res = await fetcher(fetchUrl, { signal: controller.signal });
+  } finally {
+    clearTimeout(timer);
+  }
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = await res.text();
+  if (!text) throw new Error('empty_content');
+  return text;
+}
+
+// 計画どおりの順で取得し、最初に成功した結果を返す。学習材料
+// として、確定した経路 (fetchMode: 'direct' | 'proxy' | null) と
+// 直接を試したか (directAttempted) も返す。確定の規則: 直接が
+// 成功したら 'direct'、直接が失敗してプロキシが成功したら
+// 'proxy'、プロキシを先に試して成功したら直接の可否は分から
+// ないため null (印は変えない)。両方失敗したら error を返す。
+async function fetchXmlByPlan(fetchUrl, plan, opts) {
+  const order = planFetchOrder(plan.mode, plan.probe);
+  let directAttempted = false;
+  let lastError = null;
+  for (const kind of order) {
+    try {
+      if (kind === 'direct') {
+        directAttempted = true;
+        const xml = await fetchDirectXml(fetchUrl, opts);
+        return { xml, fetchMode: 'direct', directAttempted, error: null };
+      }
+      const xml = await fetchFeedXml(fetchUrl, opts);
+      return { xml, fetchMode: directAttempted ? 'proxy' : null, directAttempted, error: null };
+    } catch (e) {
+      lastError = e;
+    }
+  }
+  return { xml: null, fetchMode: null, directAttempted, error: lastError || new Error('fetch_failed') };
+}
+
 // パースはメインスレッドで走る。大きいフィード (数百件の
 // ポッドキャスト等) を単一の同期処理でパースすると実機で秒単位の
 // ブロックになり、その間に落ちたタップはパースが終わるまで処理
@@ -87,16 +141,38 @@ function parseFeedXmlQueued(xml, feed) {
 // 成功後に保存する。
 export async function fetchOneFeed(feed, opts) {
   const fetchUrl = feed.fetchUrl || feed.url;
+  // 取得方式の計画。背景更新 (fetchAllFeeds) からは opts.fetchPlanFor
+  // が学習状態に基づく計画を返す。単発取得 (先読み・stale の
+  // 取り直し) では計画が渡らないため、フィードに載っている
+  // サーバーの印だけを使い、印が無ければ従来どおりプロキシのみに
+  // する (学習は背景更新の役目に寄せる)。結果には学習材料
+  // (fetchMode / directAttempted) を載せ、呼び出し側が記録する。
+  const plan = opts && typeof opts.fetchPlanFor === 'function'
+    ? opts.fetchPlanFor(feed)
+    : (feed.fetchMode ? { mode: feed.fetchMode, probe: false } : null);
+  let fetchMode = null;
+  let directAttempted = false;
   try {
-    const xml = await fetchFeedXml(fetchUrl, opts);
+    let xml;
+    if (plan) {
+      const attempt = await fetchXmlByPlan(fetchUrl, plan, opts);
+      fetchMode = attempt.fetchMode;
+      directAttempted = attempt.directAttempted;
+      if (!attempt.xml) throw attempt.error;
+      xml = attempt.xml;
+    } else {
+      xml = await fetchFeedXml(fetchUrl, opts);
+    }
     const contentHash = await sha256Hex(xml);
     const known = opts && typeof opts.contentHashFor === 'function' ? opts.contentHashFor(feed) : null;
     if (known && known.hash === contentHash && known.url === fetchUrl) {
-      return { feed, ok: true, unchanged: true, entries: [], complete: true, contentHash, error: null };
+      return { feed, ok: true, unchanged: true, entries: [], complete: true, contentHash, error: null, fetchMode, directAttempted };
     }
-    return { feed, ok: true, unchanged: false, entries: await parseFeedXmlQueued(xml, feed), complete: isCompleteFeedXml(xml), contentHash, error: null };
+    return { feed, ok: true, unchanged: false, entries: await parseFeedXmlQueued(xml, feed), complete: isCompleteFeedXml(xml), contentHash, error: null, fetchMode, directAttempted };
   } catch (error) {
-    return { feed, ok: false, entries: [], error };
+    // 失敗でも、直接を試した事実は学習側へ返す (再探査の間隔は
+    // 試した時刻から数えるため)。
+    return { feed, ok: false, entries: [], error, fetchMode: null, directAttempted };
   }
 }
 

@@ -372,6 +372,18 @@ export const FEED_HASH_TRANSFER_KEY = 'feedHashTransferV3';
 // 取り込みは結果が同じになるため丸ごと省ける (feedFetch 参照)。
 export const FEED_CONTENT_HASHES_KEY = 'feedContentHashesV1';
 
+// フィードの取得方式の学習結果の置き場 (meta ストアのキー)。値は
+// { [feedId]: { mode: 'direct'|'proxy'|'', lastDirectAt: ISO文字列 } }
+// で、再起動直後から試行順に使えるように端末へ残す。正本は
+// サーバー (feeds シートの fetch_mode) で、list 応答の値が来たら
+// そちらで上書きする (feedFetch 参照)。
+export const FEED_FETCH_MODES_KEY = 'feedFetchModesV1';
+
+// サーバーへ未報告の取得方式の学習結果の置き場 (meta ストアの
+// キー)。値は { [feedId]: 'direct'|'proxy' } で、次回の背景更新の
+// list リクエストに相乗りして送り、送れたら消す。
+export const FEED_FETCH_MODE_REPORTS_KEY = 'feedFetchModeReportsV1';
+
 // 付け替え状態のキー: 新フィードID＋リンク。記事レコードには guid が
 // 残っていないため、付け替えは (フィード, リンク) で対応付ける。
 export function transferKey(feedId, link) {
