@@ -2,6 +2,8 @@
 // 固定したい振る舞い:
 // - 背景更新 (refreshOnce) の読み直し後に、表示中の記事一覧で
 //   requestAudioTriggers が呼ばれる。
+// - list 応答の audioTrigger (依頼設定) が setAudioTriggerConfig へ
+//   そのまま渡る (オーナー応答にだけ含まれる前提)。
 // - スターを付けると、その動画について fireAudioTriggerNow が
 //   その場で呼ばれる。外したときは呼ばれない。
 import 'fake-indexeddb/auto';
@@ -51,6 +53,7 @@ vi.mock('../src/lib/feedFetch.js', () => ({
 vi.mock('../src/lib/audioTrigger.js', () => ({
   requestAudioTriggers: vi.fn(async () => ({ fired: [] })),
   fireAudioTriggerNow: vi.fn(async () => true),
+  setAudioTriggerConfig: vi.fn(),
 }));
 
 vi.mock('../src/config.js', () => ({
@@ -59,8 +62,8 @@ vi.mock('../src/config.js', () => ({
 }));
 
 import App from '../src/App.vue';
-import { setStar } from '../src/lib/api.js';
-import { fireAudioTriggerNow, requestAudioTriggers } from '../src/lib/audioTrigger.js';
+import { listArticles, setStar } from '../src/lib/api.js';
+import { fireAudioTriggerNow, requestAudioTriggers, setAudioTriggerConfig } from '../src/lib/audioTrigger.js';
 import {
   deleteLocalArticles,
   loadLocalArticles,
@@ -233,6 +236,37 @@ describe('音声抽出の依頼 (App.vue)', () => {
     await flushUntil(() => setStar.mock.calls.length >= 1);
     await flushRounds(10);
     expect(fireAudioTriggerNow.mock.calls.length).toBe(0);
+    expect(errors).toEqual([]);
+  });
+
+  it('list 応答の audioTrigger が依頼設定として取り込まれる', async () => {
+    await clearLocalArticles();
+    await saveLocalFeeds([FEED]);
+    setSession('owner');
+    listArticles.mockResolvedValueOnce({
+      ok: true,
+      feeds: [FEED],
+      articles: [],
+      audioTrigger: { baseUrl: 'https://ze.example', token: 'token-1' },
+    });
+
+    mountApp();
+    await flushUntil(() => setAudioTriggerConfig.mock.calls.length >= 1);
+
+    expect(setAudioTriggerConfig.mock.calls[0][0])
+      .toEqual({ baseUrl: 'https://ze.example', token: 'token-1' });
+    expect(errors).toEqual([]);
+  });
+
+  it('list 応答に audioTrigger が無ければ設定なしで取り込まれる', async () => {
+    await clearLocalArticles();
+    await saveLocalFeeds([FEED]);
+    setSession('readonly');
+
+    mountApp();
+    await flushUntil(() => setAudioTriggerConfig.mock.calls.length >= 1);
+
+    expect(setAudioTriggerConfig.mock.calls[0][0]).toBeUndefined();
     expect(errors).toEqual([]);
   });
 });
