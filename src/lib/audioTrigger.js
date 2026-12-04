@@ -7,16 +7,51 @@
 // 替えた (サーバー側の発火は reader-gas 側で撤去済み)。
 //
 // 宛先は GET <ベースURL>/yt-audio/<videoId>、認証は X-Api-Token
-// ヘッダー。ベースURLとトークンはビルド時に CI が GitHub Secret
-// から環境変数 VITE_YT_AUDIO_BASE_URL / VITE_YT_AUDIO_TOKEN として
-// 渡す (URL_FETCH_TOKEN と同じ方式)。未設定の環境 (テスト・
-// ローカル) では依頼自体を省く。応答は読まない (fire-and-forget)
-// ため、失敗しても呼び出し側の更新や操作は止めない。
+// ヘッダー。宛先とトークンは reader-gas の list 応答でオーナー
+// セッションにだけ配られ (asset の設定配布と同じ方式)、受け取った
+// 設定はメモリにだけ保持する (永続化しない)。以前はビルド時環境
+// 変数 (VITE_YT_AUDIO_*) で渡していたが、公開バンドルへ値を埋め
+// 込む形になるため、サーバー配布へ作り替えた。設定が無い間
+// (読み取り専用・未取得) は依頼自体を省く。応答は読まない
+// (fire-and-forget) ため、失敗しても呼び出し側の更新や操作は
+// 止めない。
 import { getLocalMeta, setLocalMeta } from './localDb.js';
 import { youtubeVideoIdFromLink } from './feedAdmin.js';
 
-export const YT_AUDIO_BASE_URL = import.meta.env.VITE_YT_AUDIO_BASE_URL || '';
-export const YT_AUDIO_TOKEN = import.meta.env.VITE_YT_AUDIO_TOKEN || '';
+// list 応答の audioTrigger を検証して保持用の形にする (純関数)。
+// 宛先とトークンの両方が揃ったときだけ { baseUrl, token } を返し、
+// 欠けていれば null (= 設定なし) を返す。
+export function normalizeAudioTriggerConfig(config) {
+  if (!config || typeof config !== 'object') return null;
+  const baseUrl = String(config.baseUrl || '').trim().replace(/\/+$/, '');
+  const token = String(config.token || '').trim();
+  if (!baseUrl || !token) return null;
+  return { baseUrl, token };
+}
+
+// サーバーから配られた設定の保持場所 (メモリのみ)。ページを
+// 閉じれば消え、次回の list 応答で受け直す。
+let activeConfig = null;
+
+// list 応答を受け取るたびに呼ぶ。応答に設定が含まれなければ
+// (読み取り専用など) 設定なしに戻す。
+export function setAudioTriggerConfig(config) {
+  activeConfig = normalizeAudioTriggerConfig(config);
+}
+
+// 現在の設定 (未設定なら null)。
+export function audioTriggerConfig() {
+  return activeConfig;
+}
+
+// 呼び出し側の指定 (テスト等) があればそちらを優先し、無ければ
+// 保持中の設定を使う。
+function resolveConfig(base, token) {
+  return {
+    base: base !== undefined ? base : (activeConfig ? activeConfig.baseUrl : ''),
+    token: token !== undefined ? token : (activeConfig ? activeConfig.token : ''),
+  };
+}
 
 // 依頼済みの記録 (meta ストアのキー)。値は { [videoId]: 依頼時刻
 // (ミリ秒) }。端末ごとに持つ (複数端末が同じ動画を依頼しても、
@@ -66,13 +101,14 @@ export function pruneAudioTriggerSent(sentMap, nowMs, refireMs = AUDIO_TRIGGER_R
 // 1件分の依頼。成否だけを返す (応答本文は読まない)。宛先・
 // トークンが未設定なら何もせず false。通信が固まっても呼び出し
 // 側を止めないよう、打ち切りを設ける。
-export async function fireAudioTrigger(videoId, { fetcher = fetch, base = YT_AUDIO_BASE_URL, token = YT_AUDIO_TOKEN, timeoutMs = 10000 } = {}) {
-  if (!base || !token || !videoId) return false;
+export async function fireAudioTrigger(videoId, { fetcher = fetch, base, token, timeoutMs = 10000 } = {}) {
+  const cfg = resolveConfig(base, token);
+  if (!cfg.base || !cfg.token || !videoId) return false;
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    await fetcher(`${base}/yt-audio/${encodeURIComponent(videoId)}`, {
-      headers: { 'X-Api-Token': token },
+    await fetcher(`${cfg.base}/yt-audio/${encodeURIComponent(videoId)}`, {
+      headers: { 'X-Api-Token': cfg.token },
       signal: controller.signal,
     });
     return true;
@@ -89,13 +125,14 @@ export async function fireAudioTrigger(videoId, { fetcher = fetch, base = YT_AUD
 // 分は、次回の取得で新しい enclosure が付くため対象から外れる。
 export async function requestAudioTriggers(articles, {
   fetcher = fetch,
-  base = YT_AUDIO_BASE_URL,
-  token = YT_AUDIO_TOKEN,
+  base,
+  token,
   nowMs = Date.now(),
   loadSent = () => getLocalMeta(AUDIO_TRIGGER_SENT_KEY),
   saveSent = (value) => setLocalMeta(AUDIO_TRIGGER_SENT_KEY, value),
 } = {}) {
-  if (!base || !token) return { fired: [] };
+  const cfg = resolveConfig(base, token);
+  if (!cfg.base || !cfg.token) return { fired: [] };
   let sent = {};
   try {
     sent = (await loadSent()) || {};
@@ -105,7 +142,7 @@ export async function requestAudioTriggers(articles, {
   const planned = planAudioTriggers(articles, sent, nowMs);
   if (!planned.length) return { fired: [] };
   const results = await Promise.all(
-    planned.map((videoId) => fireAudioTrigger(videoId, { fetcher, base, token }))
+    planned.map((videoId) => fireAudioTrigger(videoId, { fetcher, base: cfg.base, token: cfg.token }))
   );
   const fired = planned.filter((_, i) => results[i]);
   if (fired.length) {

@@ -4,17 +4,22 @@
 //   だけを対象にし、依頼済み (間隔内) は除く。
 // - 依頼は X-Api-Token ヘッダー付きで <base>/yt-audio/<videoId> へ
 //   出し、宛先・トークン未設定では何もしない。
+// - 宛先・トークンは list 応答でサーバーから配られ、メモリにだけ
+//   保持する (setAudioTriggerConfig)。未設定の間は発火しない。
 // - 応答が返った分だけ依頼済みに記録し、失敗した分は次回に回す。
 // - スター付け直後の即時依頼は、間隔を見ずに必ず撃ち、記録も更新する。
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import {
   AUDIO_TRIGGER_REFIRE_MS,
   AUDIO_TRIGGER_SENT_KEY,
+  audioTriggerConfig,
   fireAudioTrigger,
   fireAudioTriggerNow,
+  normalizeAudioTriggerConfig,
   planAudioTriggers,
   pruneAudioTriggerSent,
   requestAudioTriggers,
+  setAudioTriggerConfig,
 } from '../src/lib/audioTrigger.js';
 
 const NOW = Date.parse('2026-12-05T00:00:00.000Z');
@@ -148,6 +153,64 @@ describe('requestAudioTriggers', () => {
       loadSent: async () => ({}), saveSent: async () => {},
     });
     expect(res.fired).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+});
+
+describe('サーバー配布の設定 (メモリ保持)', () => {
+  afterEach(() => {
+    setAudioTriggerConfig(null);
+  });
+
+  it('normalizeAudioTriggerConfig は揃った組だけを通す', () => {
+    expect(normalizeAudioTriggerConfig({ baseUrl: 'https://ze.example/', token: ' token-1 ' }))
+      .toEqual({ baseUrl: 'https://ze.example', token: 'token-1' });
+    expect(normalizeAudioTriggerConfig({ baseUrl: 'https://ze.example' })).toBeNull();
+    expect(normalizeAudioTriggerConfig({ token: 'token-1' })).toBeNull();
+    expect(normalizeAudioTriggerConfig(null)).toBeNull();
+    expect(normalizeAudioTriggerConfig(undefined)).toBeNull();
+    expect(normalizeAudioTriggerConfig('https://ze.example')).toBeNull();
+  });
+
+  it('設定が無い間は発火しない', async () => {
+    expect(audioTriggerConfig()).toBeNull();
+    const fetcher = vi.fn(async () => ({ ok: true }));
+    expect(await fireAudioTrigger('vidA0000001', { fetcher })).toBe(false);
+    const res = await requestAudioTriggers([view('vidA0000001')], {
+      fetcher, nowMs: NOW, loadSent: async () => ({}), saveSent: async () => {},
+    });
+    expect(res.fired).toEqual([]);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('配られた設定で発火する (指定なしの呼び出し)', async () => {
+    setAudioTriggerConfig({ baseUrl: BASE, token: TOKEN });
+    expect(audioTriggerConfig()).toEqual({ baseUrl: BASE, token: TOKEN });
+    const fetcher = vi.fn(async () => ({ ok: true, status: 200 }));
+    expect(await fireAudioTrigger('vidA0000001', { fetcher })).toBe(true);
+    const [url, opts] = fetcher.mock.calls[0];
+    expect(url).toBe(BASE + '/yt-audio/vidA0000001');
+    expect(opts.headers['X-Api-Token']).toBe(TOKEN);
+
+    const res = await requestAudioTriggers([view('vidB0000002')], {
+      fetcher, nowMs: NOW, loadSent: async () => ({}), saveSent: async () => {},
+    });
+    expect(res.fired).toEqual(['vidB0000002']);
+  });
+
+  it('設定が外れたら (読み取り専用など) 再び発火しない', async () => {
+    setAudioTriggerConfig({ baseUrl: BASE, token: TOKEN });
+    setAudioTriggerConfig(undefined);
+    expect(audioTriggerConfig()).toBeNull();
+    const fetcher = vi.fn(async () => ({ ok: true }));
+    expect(await fireAudioTrigger('vidA0000001', { fetcher })).toBe(false);
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
+  it('呼び出し側の明示指定が保持中の設定より優先される', async () => {
+    setAudioTriggerConfig({ baseUrl: BASE, token: TOKEN });
+    const fetcher = vi.fn(async () => ({ ok: true }));
+    expect(await fireAudioTrigger('vidA0000001', { fetcher, base: '', token: '' })).toBe(false);
     expect(fetcher).not.toHaveBeenCalled();
   });
 });

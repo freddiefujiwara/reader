@@ -137,7 +137,7 @@ import {
 import { clearPlayerMediaSession, setPlayerMediaSession } from './lib/mediaSession.js';
 import { createEventQueue, createListenTracker } from './lib/eventLog.js';
 import { createReadSync } from './lib/readSync.js';
-import { fireAudioTriggerNow, requestAudioTriggers } from './lib/audioTrigger.js';
+import { fireAudioTriggerNow, requestAudioTriggers, setAudioTriggerConfig } from './lib/audioTrigger.js';
 
 // 画面に出す件数の初期値と「もっと見る」の増分 (v2 は全件ローカルにあるため、
 // サーバー取得ではなく表示ウィンドウを広げるだけ)。
@@ -834,6 +834,10 @@ async function refreshOnce() {
       feeds = payload.feeds;
       // スター選定の全体設定も取り込む (管理画面の表示・フォーム用)。
       if (payload.star_settings) starSettings.value = normalizeStarSettings(payload.star_settings);
+      // 音声抽出の依頼設定も取り込む (オーナーセッションの応答に
+      // だけ含まれる。読み取り専用では届かないため設定なしのままに
+      // なり、依頼も出ない)。保持はメモリだけ (永続化しない)。
+      setAudioTriggerConfig(payload.audioTrigger);
       if (needImport) importPayload = payload;
       if (Array.isArray(payload.articles)) starRows = payload.articles;
       listOk = true;
