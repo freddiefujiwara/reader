@@ -137,6 +137,7 @@ import {
 import { clearPlayerMediaSession, setPlayerMediaSession } from './lib/mediaSession.js';
 import { createEventQueue, createListenTracker } from './lib/eventLog.js';
 import { createReadSync } from './lib/readSync.js';
+import { fireAudioTriggerNow, requestAudioTriggers } from './lib/audioTrigger.js';
 
 // 画面に出す件数の初期値と「もっと見る」の増分 (v2 は全件ローカルにあるため、
 // サーバー取得ではなく表示ウィンドウを広げるだけ)。
@@ -980,6 +981,13 @@ async function refreshOnce() {
     await readSync.syncNow();
 
     await reloadLocal();
+
+    // 音声抽出の依頼 (クライアント側)。スター付きで音声URLが無い・
+    // 古い動画を、端末から ze へ直接依頼する (旧: reader-gas の
+    // 毎時巡回と set_star がサーバー側で発火していた)。一覧が
+    // 取れた回だけにし、スター状態が古いまま撃たない。失敗しても
+    // 更新は止めない (requestAudioTriggers は例外を投げない)。
+    if (listOk) await requestAudioTriggers(state.value.articles);
     listError.value = '';
   } catch (e) {
     // ローカルに記事がある間は、背景更新の失敗を画面に出さない。
@@ -1167,8 +1175,10 @@ async function applyStar(article, on) {
     listError.value = `保存できませんでした（${e.message}）。`;
     return;
   }
+  let starSaved = false;
   try {
     await setStar(session.value.token, article.id, next.starred);
+    starSaved = true;
   } catch (e) {
     if (expireIfUnauthorized(e)) return;
     // サーバーへ届かなかったので、画面・ローカルとも元へ戻す。
@@ -1185,6 +1195,10 @@ async function applyStar(article, on) {
     }
     listError.value = `スターを保存できませんでした（${e.message}）。`;
   }
+  // サーバーへ保存できてスターを付けた場合は、音声抽出をその場で
+  // ze へ依頼する (旧: set_star のサーバー側の即時依頼)。失敗しても
+  // スター付け自体は成功として扱う (fire-and-forget)。
+  if (starSaved && next.starred) void fireAudioTriggerNow(article);
 }
 
 // 「すべて既読」の確認表示。誤タップで大量に既読化しないよう、
