@@ -225,8 +225,12 @@ describe('既読同期の配線 (App.vue)', () => {
     expect(row.read_at).toBe(PULLED_AT);
     expect(row.state_at).toBe(PULLED_AT);
     // 読み直し後の画面でも既読として出る (未読バッジが付かない)。
+    // カード自体は起動時の読み直しで未読のまま先に出ているため、
+    // 件数が揃っただけでは同期後の再描画が済んだことにはならない。
+    // DB への適用 (同期) から再描画までは非同期で、環境の速度に
+    // よって数十ミリ秒遅れるので、クラスが付くこと自体を待つ。
     await flushUntil(() => el.querySelectorAll('.article-card').length === 1);
-    expect(el.querySelector('.article-card').classList.contains('is-read')).toBe(true);
+    await flushUntil(() => el.querySelector('.article-card').classList.contains('is-read'));
     expect(errors).toEqual([]);
   });
 
