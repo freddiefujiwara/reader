@@ -54,6 +54,7 @@ describe('planUpserts', () => {
       play_pos: 0,
       is_read: false,
       read_at: '',
+      state_at: FETCHED,
       starred: false,
       star_state: '',
     });
@@ -625,7 +626,7 @@ describe('付け替え状態のマップ操作', () => {
       [fresh, existing], transfer, 'f1', { 'new-2': existing }
     );
     expect(records[0]).toEqual({
-      ...fresh, is_read: true, read_at: state.read_at, play_pos: 5, fetched_at: state.fetched_at,
+      ...fresh, is_read: true, read_at: state.read_at, state_at: state.read_at, play_pos: 5, fetched_at: state.fetched_at,
     });
     // 既にローカルにあるレコードは退避状態で上書きしない。
     expect(records[1]).toBe(existing);

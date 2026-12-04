@@ -15,6 +15,7 @@ import {
   getFeedStats,
   revokeShareLink,
   logEvents,
+  syncReadStates,
 } from '../src/lib/api.js';
 
 const API = 'https://example.invalid/exec';
@@ -214,6 +215,18 @@ describe('共有リンクの action', () => {
     const fetcher = okFetcher({ ok: true });
     await revokeShareLink('tok', { fetcher, apiUrl: API });
     expect(lastBody(fetcher)).toEqual({ action: 'revokeShareLink', sessionToken: 'tok' });
+  });
+  it('syncReadStates は sync_read_states に changes と since を送る', async () => {
+    const changes = [
+      { article_id: 'a1', is_read: true, updated_at: '2026-12-01T00:00:00.000Z' },
+      { article_id: 'a2', is_read: false, updated_at: '2026-12-01T01:00:00.000Z' },
+    ];
+    const fetcher = okFetcher({ ok: true, states: [], watermark: 'w1', full: false });
+    const data = await syncReadStates('tok', { changes, since: 'w0' }, { fetcher, apiUrl: API });
+    expect(data.watermark).toBe('w1');
+    expect(lastBody(fetcher)).toEqual({
+      action: 'sync_read_states', sessionToken: 'tok', changes, since: 'w0',
+    });
   });
 });
 

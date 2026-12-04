@@ -146,6 +146,29 @@ export function isBackCatalogEntry(entry, fetchedAtIso, retentionDays = RETENTIO
   return fetched - published > retentionDays * 24 * 60 * 60 * 1000;
 }
 
+// 新規レコードの初期の既読状態を決める (純関数)。墓標 (この端末で
+// 消した既読の記録。状態の時刻は read_at) と保留 (他端末から同期
+// された状態。時刻は updated_at) が両方あれば、新しい方を採る。
+// どちらも無ければ過去分ガードに従う (guardRead のときだけ既読)。
+// state_at (状態変更時刻) は、採った状態の時刻を入れる。どの状態も
+// 無ければ生成時刻 (fetchedAtIso) にする。
+export function initialReadState({ tomb, pend, guardRead, fetchedAtIso }) {
+  const tombAt = tomb ? (tomb.read_at || fetchedAtIso) : '';
+  const pendAt = pend ? (pend.updated_at || '') : '';
+  if (pend && (!tomb || parseTimeMs(pendAt) >= parseTimeMs(tombAt))) {
+    return {
+      is_read: !!pend.is_read,
+      read_at: pend.is_read ? pendAt : '',
+      state_at: pendAt || fetchedAtIso,
+    };
+  }
+  if (tomb) {
+    return { is_read: true, read_at: tombAt, state_at: tombAt };
+  }
+  const asRead = !!guardRead;
+  return { is_read: asRead, read_at: asRead ? fetchedAtIso : '', state_at: fetchedAtIso };
+}
+
 // ID 解決済みエントリから、IndexedDB へ put する記事レコードを組み立てる。
 // 新規記事は未読。既存記事は既読状態 (is_read / read_at)・再生位置
 // (play_pos) と取り込み日時 (fetched_at: 経過日数の起点) を保ち、
@@ -162,7 +185,10 @@ export function isBackCatalogEntry(entry, fetchedAtIso, retentionDays = RETENTIO
 // 墓標 (tombstonesById) がある新規記事は、ガードの判定より優先して
 // 既読として作る。掃除で消えた既読記事が、公開が保持期間より新しい
 // ためにガードを通って未読で戻ってくるのを防ぐのが墓標の役割。
-function buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombstonesById) {
+// 保留 (pendingById: 他端末から同期された、その記事の状態) も墓標と
+// 並んで参照し、両方ある場合は時刻が新しい方を初期状態に採る
+// (initialReadState)。使った保留は呼び出し側が消費する。
+function buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombstonesById, pendingById) {
   const guard = effectivePastGuard(feed);
   const targets = guard === 'skip'
     ? resolved.filter(
@@ -184,7 +210,13 @@ function buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombston
       };
     }
     const tomb = tombstonesById ? tombstonesById[id] : null;
-    const asRead = !!tomb || (guard === 'read' && isBackCatalogEntry(entry, fetchedAtIso));
+    const pend = pendingById ? pendingById[id] : null;
+    const initial = initialReadState({
+      tomb,
+      pend,
+      guardRead: guard === 'read' && isBackCatalogEntry(entry, fetchedAtIso),
+      fetchedAtIso,
+    });
     return {
       id,
       feed_id: feed.id,
@@ -200,8 +232,9 @@ function buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombston
       audio_stale: false,
       duration_sec: entry.durationSec ?? null,
       play_pos: 0,
-      is_read: asRead,
-      read_at: asRead ? ((tomb && tomb.read_at) || fetchedAtIso) : '',
+      is_read: initial.is_read,
+      read_at: initial.read_at,
+      state_at: initial.state_at,
       // スターはサーバーが正本。取り込みでは作らず・消さず、
       // list 応答からの同期 (syncLocalArticleStars) と付け外し
       // (setLocalArticleStar) だけで変わる。既存レコードは
@@ -213,9 +246,9 @@ function buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombston
 }
 
 // 取得エントリから、IndexedDB へ put する記事レコードを組み立てる。
-export async function planUpserts(existingById, entries, feed, fetchedAtIso, tombstonesById) {
+export async function planUpserts(existingById, entries, feed, fetchedAtIso, tombstonesById, pendingById) {
   const resolved = await resolveEntryIds(entries, feed.id);
-  return buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombstonesById);
+  return buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombstonesById, pendingById);
 }
 
 // ローカルの保持ルール: 既読記事は「取り込んでから60日」を過ぎたら消す。
@@ -418,6 +451,9 @@ export function applyTransferredState(records, transfer, feedId, existingById) {
       ...record,
       is_read: !!state.is_read,
       read_at: state.read_at || '',
+      // 状態変更時刻も退避した状態の時刻に合わせる (既読同期の
+      // 勝敗判定が、付け替え前の変更を古いものとして扱わないため)。
+      state_at: state.read_at || record.state_at || '',
       play_pos: state.play_pos || 0,
       fetched_at: state.fetched_at || record.fetched_at,
     };
@@ -473,6 +509,186 @@ export function articleRecordToView(record, feedTitle, nowMs = Date.now()) {
     starred: !!record.starred,
     starState: record.star_state || '',
   };
+}
+
+/* ---- 既読同期 (複数デバイス間) ---- */
+
+// 既読状態を複数デバイスで揃えるための置き場 (meta ストアのキー)。
+// 設計は DESIGN-read-sync.md。サーバー側は reader-gas の
+// sync_read_states アクションで、勝敗は状態変更時刻 (updated_at)
+// の新しい方を採る (LWW)。
+export const READ_SYNC_OUTBOX_KEY = 'readSyncOutboxV1';
+export const READ_SYNC_PENDING_KEY = 'readSyncPendingV1';
+export const READ_SYNC_WATERMARK_KEY = 'readSyncWatermarkV1';
+export const READ_SYNC_SEEDED_KEY = 'readSyncSeededV1';
+
+// 1回の同期で送る変更の上限 (サーバー側の上限と揃える)。
+export const READ_SYNC_PUSH_MAX = 200;
+
+// 同期の変更エントリとして妥当な形に整える。記事 ID と、解釈できる
+// 変更時刻が無いものは null を返す (同期は時刻で勝敗を決めるため、
+// 時刻の無い変更は運ばない)。
+export function saneReadSyncChange(change) {
+  if (!change || typeof change !== 'object') return null;
+  const articleId = typeof change.article_id === 'string' ? change.article_id : '';
+  const updatedAt = typeof change.updated_at === 'string' ? change.updated_at : '';
+  if (!articleId || !parseTimeMs(updatedAt)) return null;
+  return { article_id: articleId, is_read: !!change.is_read, updated_at: updatedAt };
+}
+
+// outbox (送信待ちの変更) へ変更を畳み込む (純関数)。同じ記事の
+// 変更は最新の1件だけにし、その記事の分は末尾へ寄せる。配列は
+// 変更順 (古い順) を保つので、送信は先頭から上限件数を取る形になる。
+export function foldReadSyncChanges(outbox, changes) {
+  const out = [];
+  const byId = new Map();
+  const push = (change) => {
+    const sane = saneReadSyncChange(change);
+    if (!sane) return;
+    const prev = byId.get(sane.article_id);
+    if (prev) out.splice(out.indexOf(prev), 1);
+    byId.set(sane.article_id, sane);
+    out.push(sane);
+  };
+  (Array.isArray(outbox) ? outbox : []).forEach(push);
+  (Array.isArray(changes) ? changes : []).forEach(push);
+  return out;
+}
+
+// 送信できた変更を outbox から落とす (純関数)。送信中に同じ記事へ
+// 新しい変更が積まれていたら (updated_at が違う)、そちらは残す。
+export function dropReadSyncChanges(outbox, pushed) {
+  const sent = new Map();
+  (Array.isArray(pushed) ? pushed : []).forEach((change) => {
+    const sane = saneReadSyncChange(change);
+    if (sane) sent.set(sane.article_id, sane.updated_at);
+  });
+  return (Array.isArray(outbox) ? outbox : []).filter((change) => {
+    const sane = saneReadSyncChange(change);
+    if (!sane) return true;
+    return sent.get(sane.article_id) !== sane.updated_at;
+  });
+}
+
+// ローカルレコードの状態変更時刻。state_at が無い旧レコードは、
+// 既読なら read_at をその時刻とみなす (未読は時刻なし = 最も古い)。
+export function localStateAt(record) {
+  if (!record || typeof record !== 'object') return '';
+  if (record.state_at) return record.state_at;
+  return record.is_read ? (record.read_at || '') : '';
+}
+
+// pull で受けた状態の適用計画 (純関数)。既存レコードへは、その
+// レコードの状態変更時刻より新しい状態だけを適用する。レコードが
+// 無い記事は保留マップへ置く (既存の保留より新しい場合だけ上書き)。
+// full のときは保留マップを受け取った状態で作り直す (サーバーが
+// 全件を返してきたときの突き合わせ直し)。
+export function planPulledReadStates(records, pending, states, { full = false } = {}) {
+  const byId = {};
+  (Array.isArray(records) ? records : []).forEach((record) => {
+    if (record && typeof record === 'object' && record.id) byId[record.id] = record;
+  });
+  const nextPending = full ? {} : { ...(pending || {}) };
+  const puts = [];
+  (Array.isArray(states) ? states : []).forEach((raw) => {
+    const state = saneReadSyncChange(raw);
+    if (!state) return;
+    const record = byId[state.article_id];
+    if (!record) {
+      const prev = nextPending[state.article_id];
+      if (!prev || parseTimeMs(state.updated_at) > parseTimeMs(prev.updated_at)) {
+        nextPending[state.article_id] = { is_read: state.is_read, updated_at: state.updated_at };
+      }
+      return;
+    }
+    // レコードがある記事は保留に残さない。保留側に新しい状態が
+    // 残っていたら、そちらも候補にして新しい方を適用する。
+    let winner = state;
+    const pend = nextPending[state.article_id];
+    if (pend && parseTimeMs(pend.updated_at) > parseTimeMs(winner.updated_at)) {
+      winner = { article_id: state.article_id, is_read: !!pend.is_read, updated_at: pend.updated_at };
+    }
+    delete nextPending[state.article_id];
+    if (parseTimeMs(winner.updated_at) > parseTimeMs(localStateAt(record))) {
+      const applied = {
+        ...record,
+        is_read: winner.is_read,
+        read_at: winner.is_read ? winner.updated_at : '',
+        state_at: winner.updated_at,
+      };
+      puts.push(applied);
+      byId[state.article_id] = applied;
+    }
+  });
+  return { puts, pending: nextPending };
+}
+
+export async function loadReadSyncOutbox() {
+  const value = await getLocalMeta(READ_SYNC_OUTBOX_KEY);
+  return Array.isArray(value) ? value : [];
+}
+
+export async function saveReadSyncOutbox(outbox) {
+  await setLocalMeta(READ_SYNC_OUTBOX_KEY, Array.isArray(outbox) ? outbox : []);
+}
+
+// 利用者の操作による既読変更を outbox へ積む。同じ記事の変更は
+// 最新の1件に畳む (foldReadSyncChanges)。
+export async function enqueueReadSyncChanges(changes) {
+  const next = foldReadSyncChanges(await loadReadSyncOutbox(), changes);
+  await saveReadSyncOutbox(next);
+  return next;
+}
+
+export async function loadReadSyncPending() {
+  const value = await getLocalMeta(READ_SYNC_PENDING_KEY);
+  return value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+}
+
+export async function saveReadSyncPending(pending) {
+  await setLocalMeta(
+    READ_SYNC_PENDING_KEY,
+    pending && typeof pending === 'object' && !Array.isArray(pending) ? pending : {}
+  );
+}
+
+export async function loadReadSyncWatermark() {
+  const value = await getLocalMeta(READ_SYNC_WATERMARK_KEY);
+  return typeof value === 'string' ? value : '';
+}
+
+export async function saveReadSyncWatermark(watermark) {
+  await setLocalMeta(READ_SYNC_WATERMARK_KEY, typeof watermark === 'string' ? watermark : '');
+}
+
+// 初回の同期の前に、この端末の既読を outbox へ積む (種まき)。
+// 各端末が自分の既読を申告することで、サーバー側に状態が集まる。
+// 未読は申告しない (情報なし = 他端末の状態を受けられる)。
+// フラグで守るので、2回目以降は何もしない。
+export async function seedReadSyncOutboxIfNeeded() {
+  if (await getLocalMeta(READ_SYNC_SEEDED_KEY)) return false;
+  const records = await loadLocalArticles();
+  const changes = (Array.isArray(records) ? records : [])
+    .filter((record) => record && typeof record === 'object' && record.id && record.is_read)
+    .map((record) => ({
+      article_id: record.id,
+      is_read: true,
+      updated_at: record.read_at || record.state_at || record.fetched_at || '',
+    }));
+  if (changes.length) await enqueueReadSyncChanges(changes);
+  await setLocalMeta(READ_SYNC_SEEDED_KEY, true);
+  return true;
+}
+
+// pull で受けた状態をローカルへ適用する。適用した分は outbox へ
+// 積まない (他端末の変更を自分の変更として送り返さないため)。
+export async function applyPulledReadStates(states, { full = false } = {}) {
+  const records = await loadLocalArticles();
+  const pending = await loadReadSyncPending();
+  const plan = planPulledReadStates(records, pending, states, { full });
+  if (plan.puts.length) await putLocalArticles(plan.puts);
+  await saveReadSyncPending(plan.pending);
+  return plan;
 }
 
 /* ---- IndexedDB の薄いラッパー ---- */
@@ -598,6 +814,11 @@ export function deleteLocalTombstones(ids) {
 // は取り込みで消費できたキーで、マップからの削除は呼び出し側が行う。
 export async function ingestFeedArticles(feed, entries, fetchedAtIso, transfer, options) {
   const resolved = await resolveEntryIds(entries, feed.id);
+  // 保留 (他端末から同期された、まだ端末に無い記事の状態) は meta
+  // ストアにあるため、この取り込みの tx の外で先に読み、新規
+  // レコードの初期状態に使う。使った保留は tx のコミット後に
+  // meta から落とす (消費)。
+  const pendingById = await loadReadSyncPending();
   const db = await openLocalDb();
   const tx = db.transaction(['articles', 'tombstones'], 'readwrite');
   const store = tx.objectStore('articles');
@@ -611,10 +832,16 @@ export async function ingestFeedArticles(feed, entries, fetchedAtIso, transfer, 
   const tombs = await requestToPromise(tombStore.index('feed_id').getAll(feed.id));
   const tombstonesById = {};
   tombs.forEach((t) => { tombstonesById[t.id] = t; });
-  let records = buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombstonesById);
+  let records = buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombstonesById, pendingById);
   records.forEach((r) => {
     if (!existingById[r.id] && tombstonesById[r.id]) tombStore.delete(r.id);
   });
+  // 新規レコードの初期状態に使えた保留は消費する。ガードで新規
+  // レコード自体が作られなかった記事の保留は残る (次に作られる
+  // 機会で効く)。
+  const consumedPendingIds = records
+    .filter((r) => !existingById[r.id] && pendingById[r.id])
+    .map((r) => r.id);
   let consumedKeys = [];
   if (transfer) {
     const applied = applyTransferredState(records, transfer, feed.id, existingById);
@@ -638,7 +865,14 @@ export async function ingestFeedArticles(feed, entries, fetchedAtIso, transfer, 
     }
   }
   await txDone(tx);
-  return { records, consumedKeys, syncDeletedIds };
+  if (consumedPendingIds.length) {
+    // 消費は最新の保留マップに対して行う (取り込み中に pull が
+    // 書き換えていても、使った分だけを落とす)。
+    const latestPending = await loadReadSyncPending();
+    consumedPendingIds.forEach((id) => { delete latestPending[id]; });
+    await saveReadSyncPending(latestPending);
+  }
+  return { records, consumedKeys, syncDeletedIds, consumedPendingIds };
 }
 
 // 記事レコード1件を読み、mutate を適用して書き戻す共通処理。
@@ -655,29 +889,48 @@ async function updateArticleRecord(id, mutate) {
   await txDone(tx);
 }
 
-// 記事1件の既読を切り替える。
-export function setLocalArticleRead(id, isRead, readAtIso) {
-  return updateArticleRecord(id, (record) => {
+// 記事1件の既読を切り替える。状態が実際に変わったら、既読同期の
+// 送信待ち (outbox) へ積む (同期対象は利用者の操作による変更だけ。
+// 取り込みで作られた状態や、pull で適用した状態は積まない)。
+export async function setLocalArticleRead(id, isRead, readAtIso) {
+  let changed = false;
+  await updateArticleRecord(id, (record) => {
+    changed = !!record.is_read !== !!isRead;
     record.is_read = !!isRead;
     record.read_at = isRead ? (readAtIso || '') : '';
+    record.state_at = readAtIso || '';
   });
+  if (changed) {
+    await enqueueReadSyncChanges([
+      { article_id: id, is_read: !!isRead, updated_at: readAtIso || '' },
+    ]);
+  }
 }
 
-// まとめて既読化。ids のうち未読のものだけを書き換える。
+// まとめて既読化。ids のうち未読のものだけを書き換える。実際に
+// 既読化できた分は、既読同期の送信待ち (outbox) へ積む。
 export async function markLocalArticlesRead(ids, readAtIso) {
   if (!ids.length) return;
   const db = await openLocalDb();
   const tx = db.transaction('articles', 'readwrite');
   const store = tx.objectStore('articles');
+  const changedIds = [];
   for (const id of ids) {
     const record = await requestToPromise(store.get(id));
     if (record && !record.is_read) {
       record.is_read = true;
       record.read_at = readAtIso || '';
+      record.state_at = readAtIso || '';
       store.put(record);
+      changedIds.push(id);
     }
   }
   await txDone(tx);
+  if (changedIds.length) {
+    await enqueueReadSyncChanges(
+      changedIds.map((id) => ({ article_id: id, is_read: true, updated_at: readAtIso || '' }))
+    );
+  }
 }
 
 // 記事1件のスター (実効スターと手動オーバーライド) を切り替える。
