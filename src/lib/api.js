@@ -62,12 +62,17 @@ export function exchangeShare(shareToken, opts) {
 // v2 ではフィード一覧 (fetchUrl 付き) の取得と、既読状態の初回取り込みに使う。
 // scope='stars' は背景更新のスター同期専用の軽量形 (記事は id と
 // スター状態だけ)。全項目が要る初回取り込みでは付けない。
+// fetchModeReports は取得方式の学習結果 ({ feedId: 'direct'|'proxy' })
+// の報告で、背景更新の呼び出しに相乗りさせる。サーバーは
+// オーナーセッションからの報告だけを feeds シートへ反映し、
+// 応答の各フィードには確定した fetchMode が載って返る。
 // -> { ok, articles, total, feeds, generatedAt }
-export function listArticles(sessionToken, { feedId = '', category = '', filter = 'all', limit = 50, offset = 0, scope = '' } = {}, opts) {
+export function listArticles(sessionToken, { feedId = '', category = '', filter = 'all', limit = 50, offset = 0, scope = '', fetchModeReports = null } = {}, opts) {
   const body = { action: 'list', sessionToken, filter, limit, offset };
   if (feedId) body.feedId = feedId;
   if (category) body.category = category;
   if (scope) body.scope = scope;
+  if (fetchModeReports && Object.keys(fetchModeReports).length) body.fetchModeReports = fetchModeReports;
   return postJson(body, opts);
 }
 

@@ -126,6 +126,17 @@ describe('action の組み立て', () => {
     await listArticles('tok', { scope: 'stars' }, { fetcher, apiUrl: API });
     expect(lastBody(fetcher)).toEqual({ action: 'list', sessionToken: 'tok', filter: 'all', limit: 50, offset: 0, scope: 'stars' });
   });
+  it('listArticles は fetchModeReports を相乗りで送れる (空なら送らない)', async () => {
+    const fetcher = okFetcher({ ok: true, articles: [], feeds: [], total: 0 });
+    await listArticles('tok', { fetchModeReports: { f1: 'direct', f2: 'proxy' } }, { fetcher, apiUrl: API });
+    expect(lastBody(fetcher)).toEqual({
+      action: 'list', sessionToken: 'tok', filter: 'all', limit: 50, offset: 0,
+      fetchModeReports: { f1: 'direct', f2: 'proxy' },
+    });
+    const fetcher2 = okFetcher({ ok: true, articles: [], feeds: [], total: 0 });
+    await listArticles('tok', { fetchModeReports: {} }, { fetcher: fetcher2, apiUrl: API });
+    expect(lastBody(fetcher2)).toEqual({ action: 'list', sessionToken: 'tok', filter: 'all', limit: 50, offset: 0 });
+  });
 });
 
 describe('フィード管理の action', () => {

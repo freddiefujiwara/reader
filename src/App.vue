@@ -66,6 +66,8 @@ import {
 } from './lib/listState.js';
 import {
   FEED_CONTENT_HASHES_KEY,
+  FEED_FETCH_MODES_KEY,
+  FEED_FETCH_MODE_REPORTS_KEY,
   FEED_HASH_TRANSFER_KEY,
   articleRecordToView,
   clearLocalArticleAudio,
@@ -99,6 +101,7 @@ import {
 import { normalizeFeedIds } from './lib/feedHash.js';
 import { buildRoutePath, parseRoute, routeSegmentsFromPathname } from './lib/route.js';
 import { fetchAllFeeds, fetchFeedXml, fetchOneFeed } from './lib/feedFetch.js';
+import { applyFetchOutcome, fetchPlanForRecord } from './lib/fetchMode.js';
 import { withTimeout } from './lib/retry.js';
 import { createScrollRestorer } from './lib/scrollRestore.js';
 import { formatPublishedAt } from './lib/format.js';
@@ -823,12 +826,21 @@ async function refreshOnce() {
     let starRows = [];
     let listOk = false;
     const needImport = !(await getLocalMeta('statesImportedV2'));
+    // 取得方式 (直接 / プロキシ) の未報告の学習結果は、この list
+    // リクエストに相乗りして送る。サーバーはオーナーセッション
+    // からの報告だけを反映する。list が成功したら、送った分だけ
+    // 未報告から落とす (失敗したら次回に送り直す)。
+    const sentFetchModeReports = (await getLocalMeta(FEED_FETCH_MODE_REPORTS_KEY)) || {};
     try {
       // スター状態の同期にも使うため、記事も毎回まとめて取る
       // (サーバー側で上限は調整される)。初回取り込みが済んでいれば
       // 全項目は要らないため、スター同期専用の軽量形 (scope=stars)
       // で取り、応答を小さくする。
-      const payload = await listArticles(session.value.token, { limit: IMPORT_LIMIT, scope: needImport ? '' : 'stars' });
+      const payload = await listArticles(session.value.token, {
+        limit: IMPORT_LIMIT,
+        scope: needImport ? '' : 'stars',
+        fetchModeReports: sentFetchModeReports,
+      });
       // 一覧の欠落は「購読が0件」とは別。端末の一覧で更新を続ける。
       if (!Array.isArray(payload?.feeds)) throw new Error('Invalid feed list');
       feeds = payload.feeds;
@@ -841,6 +853,16 @@ async function refreshOnce() {
       if (needImport) importPayload = payload;
       if (Array.isArray(payload.articles)) starRows = payload.articles;
       listOk = true;
+      // 相乗りした取得方式の報告は送信済みにし、未報告から落とす
+      // (値が同じまま残っている分だけ。報告自体は冪等なので、
+      // 落とし損ねても次回に同じ内容が再送されるだけ)。
+      if (Object.keys(sentFetchModeReports).length) {
+        const remainingReports = { ...((await getLocalMeta(FEED_FETCH_MODE_REPORTS_KEY)) || {}) };
+        Object.entries(sentFetchModeReports).forEach(([id, mode]) => {
+          if (remainingReports[id] === mode) delete remainingReports[id];
+        });
+        await setLocalMeta(FEED_FETCH_MODE_REPORTS_KEY, remainingReports);
+      }
     } catch (e) {
       if (expireIfUnauthorized(e)) return;
       // サーバーに届かなくても、ローカルのフィード一覧で取得は続ける。
@@ -888,6 +910,29 @@ async function refreshOnce() {
     // 全件パースが更新のたびに走り、操作の効きを悪くしていた。
     // 付け替え (transfer) が残っている間は、取り込みの中で付け替え
     // を行う必要があるため省かない。
+    // 取得方式の学習 (直接 / プロキシ)。正本はサーバー (feeds
+    // シートの fetch_mode) で、list 応答の値が来たらローカル記録
+    // を上書きする。端末の記録は再起動直後から試行順に使うための
+    // 写し。計画 (fetchPlanFor) は記録から決め、取得結果はこの後
+    // のループで記録と未報告分へ戻す。
+    const fetchModeRecords = (await getLocalMeta(FEED_FETCH_MODES_KEY)) || {};
+    if (listOk) {
+      let modesChanged = false;
+      feeds.forEach((f) => {
+        if (f.fetchMode !== 'direct' && f.fetchMode !== 'proxy') return;
+        const prev = fetchModeRecords[f.id];
+        if (!prev || prev.mode !== f.fetchMode) {
+          fetchModeRecords[f.id] = {
+            mode: f.fetchMode,
+            lastDirectAt: prev && prev.lastDirectAt ? prev.lastDirectAt : '',
+          };
+          modesChanged = true;
+        }
+      });
+      if (modesChanged) await setLocalMeta(FEED_FETCH_MODES_KEY, fetchModeRecords);
+    }
+    const fetchPlanNowMs = Date.now();
+    const fetchPlanFor = (feed) => fetchPlanForRecord(fetchModeRecords[feed.id], fetchPlanNowMs);
     const storedHashes = (await getLocalMeta(FEED_CONTENT_HASHES_KEY)) || {};
     const nextHashes = {};
     feeds.forEach((f) => {
@@ -899,10 +944,10 @@ async function refreshOnce() {
       if (feedIdsWithArticles && !feedIdsWithArticles.has(f.id)) return;
       nextHashes[f.id] = storedHashes[f.id];
     });
-    const results = await fetchAllFeeds(
-      feeds,
-      hasTransfer ? {} : { contentHashFor: (feed) => nextHashes[feed.id] || null }
-    );
+    const results = await fetchAllFeeds(feeds, {
+      fetchPlanFor,
+      ...(hasTransfer ? {} : { contentHashFor: (feed) => nextHashes[feed.id] || null }),
+    });
     for (const result of results) {
       if (!result.ok) continue;
       if (result.unchanged) {
@@ -928,6 +973,32 @@ async function refreshOnce() {
       }
     }
     await setLocalMeta(FEED_CONTENT_HASHES_KEY, nextHashes);
+    // 取得方式の学習結果を記録に戻す。印が確定したフィードは、
+    // サーバーがまだ知らない値なら未報告分へ積み、次回の list
+    // リクエストに相乗りして送る。両方失敗した回は印を変えない
+    // (回線断と CORS を区別できないため)。
+    {
+      const outcomeIso = new Date().toISOString();
+      const pendingReports = (await getLocalMeta(FEED_FETCH_MODE_REPORTS_KEY)) || {};
+      let recordsChanged = false;
+      let reportsChanged = false;
+      for (const result of results) {
+        if (!result.directAttempted && !result.fetchMode) continue;
+        const prev = fetchModeRecords[result.feed.id];
+        const prevMode = prev && (prev.mode === 'direct' || prev.mode === 'proxy') ? prev.mode : '';
+        const next = applyFetchOutcome(prev, result, outcomeIso);
+        if (next.mode !== prevMode || next.lastDirectAt !== (prev && prev.lastDirectAt ? prev.lastDirectAt : '')) {
+          fetchModeRecords[result.feed.id] = next;
+          recordsChanged = true;
+        }
+        if (result.fetchMode && result.fetchMode !== prevMode) {
+          pendingReports[result.feed.id] = result.fetchMode;
+          reportsChanged = true;
+        }
+      }
+      if (recordsChanged) await setLocalMeta(FEED_FETCH_MODES_KEY, fetchModeRecords);
+      if (reportsChanged) await setLocalMeta(FEED_FETCH_MODE_REPORTS_KEY, pendingReports);
+    }
     if (hasTransfer) {
       // 取得できたフィード分は付け替え終了。一致しなかった記事は
       // フィードから外れているので落とす。取得に失敗した分は次回へ残す。
