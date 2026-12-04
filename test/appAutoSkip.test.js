@@ -7,7 +7,8 @@
 // - 単曲リピート中でも壊れたエピソードは繰り返さない。
 // - 次が無い・連続失敗が上限に達したら、その場で停止する。
 // - play() の AbortError (中断) や初回読み込み中は失敗とみなさない。
-// - stale な保持URLが死んでいて次がある場合は、閉じる代わりに
+// - stale な保持URLが死んでいて次がある場合は、まず取り直し
+//   経路へフォールバックし、再試行も失敗したら閉じる代わりに
 //   次へ進む (音声の取り消し自体は PR #63 どおり行う)。
 import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -445,9 +446,18 @@ describe('stale な保持URLの失敗 (PR #63 との関係)', () => {
     await flushUntil(() => latestAudio() && latestAudio().src === KEPT_URL);
     expect(el.querySelector('.player-bar'), 'プレイヤーが出ている').toBeTruthy();
 
-    latestAudio().dispatchEvent(new window.Event('error'));
-    // 閉じるのではなく、次のエピソードへ進む。
-    await flushUntil(() => el.querySelector('.player-title')?.textContent === 'エピソード2');
+    // stale な曲のタップは保持URLで即時開始し、1回目のエラーは
+    // 取り直し経路へのフォールバックが受ける (取り直しも失敗
+    // するので、保持URLでもう一度開始が試みられる)。その再試行
+    // もエラーになって初めて、従来どおり次へ進む。進むまでは
+    // エラーを送り続けて再試行を進める (フォールバックの進行中
+    // に届いたエラーは二重処理の抑止で無視される)。
+    await flushUntil(() => {
+      if (el.querySelector('.player-title')?.textContent === 'エピソード2') return true;
+      const a = latestAudio();
+      if (a && a.src === KEPT_URL) a.dispatchEvent(new window.Event('error'));
+      return false;
+    });
     expect(errors).toEqual([]);
     expect(latestAudio().src).toBe('https://example.com/ep2.mp3');
     // 死んだ保持URLは従来どおり取り消される。
