@@ -238,6 +238,8 @@ const confirmDeleteId = ref('');
 const feedStats = ref(null);
 const shareStatus = ref(null); // null=未取得 / { active, expiresAt }
 const shareUrl = ref('');
+const shareCopyInput = ref(null);
+const shareCopyError = ref(false);
 const shareLoading = ref(false);
 const shareSaving = ref(false);
 const shareError = ref('');
@@ -3066,6 +3068,7 @@ async function onIssueShare() {
     shareStatus.value = { active: true, expiresAt: payload.expiresAt || null };
     // ベースはアプリの置き場所 (本番 /reader/、ステージングは
     // /reader/staging/)。開く側はハッシュしか見ない。
+    shareCopyError.value = false;
     shareUrl.value = buildShareUrl(payload.token, {
       origin: window.location.origin,
       base: import.meta.env.BASE_URL,
@@ -3086,6 +3089,7 @@ async function onRevokeShare() {
   try {
     await revokeShareLink(session.value.token);
     shareStatus.value = { active: false, expiresAt: null };
+    shareCopyError.value = false;
     shareUrl.value = '';
     shareCopied.value = false;
     shareConfirm.value = '';
@@ -3109,10 +3113,17 @@ async function copyTextToClipboard(text) {
 }
 
 async function copyShareUrl() {
-  if (!shareUrl.value) return;
-  // コピーできない環境では、入力欄の URL を手でコピーしてもらう
-  // (入力欄はタップで全選択される)。
-  shareCopied.value = await copyTextToClipboard(shareUrl.value);
+  const url = shareUrl.value;
+  if (!url) return;
+  let copied = await copyTextToClipboard(url);
+  if (shareUrl.value !== url) return;
+  if (!copied && shareCopyInput.value) {
+    shareCopyInput.value.focus();
+    shareCopyInput.value.select();
+    try { copied = document.execCommand('copy') === true; } catch { /* manual copy */ }
+  }
+  shareCopied.value = copied;
+  shareCopyError.value = !copied;
 }
 
 // 記事カードのリンクコピー。元リンクをクリップボードへ入れ、
@@ -4339,6 +4350,7 @@ onMounted(async () => {
 
               <div v-if="shareUrl" class="share-url-row">
                 <input
+                  ref="shareCopyInput"
                   class="share-url"
                   type="text"
                   readonly
@@ -4346,8 +4358,9 @@ onMounted(async () => {
                   aria-label="共有リンクのURL"
                   @focus="$event.target.select()"
                 />
-                <button class="ghost" type="button" @click="copyShareUrl">{{ shareCopied ? 'コピーしました' : 'コピー' }}</button>
+                <button class="ghost" type="button" @click="copyShareUrl">{{ shareCopied ? 'コピーしました' : 'URLをコピー' }}</button>
               </div>
+              <p v-if="shareUrl && shareCopyError" class="error" role="status">コピーできませんでした。URLを長押ししてコピーしてください。</p>
               <p v-if="shareUrl" class="field-note">この URL を表示できるのは発行直後だけです（サーバーには控えがありません）。必要な場合は今のうちにコピーして控えてください。</p>
 
               <div v-if="shareConfirm === 'issue'" class="delete-confirm">
@@ -4490,3 +4503,7 @@ onMounted(async () => {
     </div>
   </div>
 </template>
+
+<style scoped>
+.share-link-panel button.ghost { border-radius: 999px; }
+</style>

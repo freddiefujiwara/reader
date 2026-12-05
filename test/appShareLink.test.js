@@ -171,7 +171,7 @@ describe('共有リンクの発行', () => {
     await flush();
     findButton(panel(), '発行する').click();
     await flush();
-    findButton(panel(), 'コピー').click();
+    findButton(panel(), 'URLをコピー').click();
     await flush();
     expect(writeText).toHaveBeenCalledWith(`${window.location.origin}/reader/#share=dummy-share-token`);
     expect(findButton(panel(), 'コピーしました')).toBeTruthy();
