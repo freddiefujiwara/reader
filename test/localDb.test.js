@@ -13,6 +13,10 @@ import {
   syncLocalArticleStars,
   setLocalArticlePlayPos,
   clearLocalArticlePlayPos,
+  stampLegacyLocalArticlePlayPos,
+  effectivePlayPos,
+  needsLegacyPlayPosStamp,
+  PLAY_POS_KEEP_MS,
   clearLocalArticleAudio,
   refreshLocalAudioTimestamps,
   articleRecordToView,
@@ -105,20 +109,67 @@ describe('既読の書き換え', () => {
 });
 
 describe('再生位置の保存', () => {
-  it('setLocalArticlePlayPos は秒を切り捨てて保存し、clear で 0 に戻る', async () => {
+  it('setLocalArticlePlayPos は秒を切り捨てて保存時刻と一緒に保存し、clear で両方 0 に戻る', async () => {
+    const savedAt = Date.parse('2026-12-07T00:00:00.000Z');
     await putLocalArticles([rec('pos-1')]);
-    await setLocalArticlePlayPos('pos-1', 123.9);
+    await setLocalArticlePlayPos('pos-1', 123.9, savedAt);
     let row = (await loadLocalArticles()).find((a) => a.id === 'pos-1');
     expect(row.play_pos).toBe(123);
+    expect(row.play_pos_at).toBe(savedAt);
     await clearLocalArticlePlayPos('pos-1');
     row = (await loadLocalArticles()).find((a) => a.id === 'pos-1');
     expect(row.play_pos).toBe(0);
+    expect(row.play_pos_at).toBe(0);
     await deleteLocalArticles(['pos-1']);
   });
   it('対象が無ければ何もしない', async () => {
     await setLocalArticlePlayPos('no-such-episode', 60);
     const all = await loadLocalArticles();
     expect(all.some((a) => a.id === 'no-such-episode')).toBe(false);
+  });
+  it('保存から24時間未満は保持し、24時間ちょうどで忘れる', () => {
+    const savedAt = Date.parse('2026-12-07T00:00:00.000Z');
+    const record = { play_pos: 321, play_pos_at: savedAt, duration_sec: 3600 };
+    expect(effectivePlayPos(record, savedAt + PLAY_POS_KEEP_MS - 1)).toBe(321);
+    expect(effectivePlayPos(record, savedAt + PLAY_POS_KEEP_MS)).toBe(0);
+    expect(articleRecordToView(record, 'Pod', savedAt + PLAY_POS_KEEP_MS).playPos).toBe(0);
+  });
+  it('保存時刻が無い旧レコードは刻印までの猶予として位置を保持する', () => {
+    const now = Date.parse('2026-12-07T00:00:00.000Z');
+    const record = { play_pos: 321, duration_sec: 3600 };
+    expect(needsLegacyPlayPosStamp(record)).toBe(true);
+    expect(effectivePlayPos(record, now)).toBe(321);
+    expect(needsLegacyPlayPosStamp({ ...record, play_pos_at: now })).toBe(false);
+    expect(needsLegacyPlayPosStamp({ play_pos: 0 })).toBe(false);
+  });
+  it('長さが判明していて10分未満なら覚えず、ちょうど600秒と長さ不明は保持する', () => {
+    const savedAt = Date.parse('2026-12-07T00:00:00.000Z');
+    const base = { play_pos: 321, play_pos_at: savedAt };
+    expect(effectivePlayPos({ ...base, duration_sec: 599 }, savedAt)).toBe(0);
+    expect(articleRecordToView({ ...base, duration_sec: 599 }, 'Pod', savedAt).playPos).toBe(0);
+    expect(effectivePlayPos({ ...base, duration_sec: 600 }, savedAt)).toBe(321);
+    expect(articleRecordToView({ ...base, duration_sec: 600 }, 'Pod', savedAt).playPos).toBe(321);
+    expect(effectivePlayPos({ ...base, duration_sec: null }, savedAt)).toBe(321);
+    expect(articleRecordToView({ ...base, duration_sec: null }, 'Pod', savedAt).playPos).toBe(321);
+  });
+  it('旧レコードへ現在時刻を一度だけ刻印し、刻印済みと位置なしには触らない', async () => {
+    const stampedAt = Date.parse('2026-12-07T00:00:00.000Z');
+    const alreadyAt = stampedAt - 60_000;
+    await putLocalArticles([
+      rec('pos-legacy', { play_pos: 111 }),
+      rec('pos-stamped', { play_pos: 222, play_pos_at: alreadyAt }),
+      rec('pos-none', { play_pos: 0 }),
+    ]);
+    await expect(stampLegacyLocalArticlePlayPos(stampedAt)).resolves.toBe(1);
+    let rows = await loadLocalArticles();
+    const byId = (id) => rows.find((a) => a.id === id);
+    expect(byId('pos-legacy').play_pos_at).toBe(stampedAt);
+    expect(byId('pos-stamped').play_pos_at).toBe(alreadyAt);
+    expect(byId('pos-none').play_pos_at).toBeUndefined();
+    await expect(stampLegacyLocalArticlePlayPos(stampedAt + 60_000)).resolves.toBe(0);
+    rows = await loadLocalArticles();
+    expect(rows.find((a) => a.id === 'pos-legacy').play_pos_at).toBe(stampedAt);
+    await deleteLocalArticles(['pos-legacy', 'pos-stamped', 'pos-none']);
   });
 });
 
@@ -393,7 +444,7 @@ describe('フィードIDのハッシュ化の移行 (migrateFeedHashIds)', () =>
     expect(transfer).toEqual({
       [transferKey(newYt, WATCH)]: {
         is_read: true, read_at: '2026-11-12T00:00:00.000Z',
-        play_pos: 77, fetched_at: '2026-11-10T00:00:00.000Z',
+        play_pos: 77, play_pos_at: 0, fetched_at: '2026-11-10T00:00:00.000Z',
       },
     });
 
@@ -498,7 +549,7 @@ describe('YouTube URL 形式変更の移行 (migrateYouTubeChannelUrlIds)', () =
     expect(transfer).toEqual({
       [transferKey(newId, WEIRD)]: {
         is_read: true, read_at: '2026-11-12T00:00:00.000Z',
-        play_pos: 5, fetched_at: '2026-11-10T00:00:00.000Z',
+        play_pos: 5, play_pos_at: 0, fetched_at: '2026-11-10T00:00:00.000Z',
       },
     });
     // YouTube 以外のフィードの記事には触らない。

@@ -33,8 +33,44 @@ export const MAX_TOMBSTONES = 20000;
 // が来なければ経過時間によらず URL を保持して印を立てる。
 export const AUDIO_URL_KEEP_MS = 6 * 60 * 60 * 1000;
 
+// 再生位置の保持期間。保存時刻 (play_pos_at) からこの時間を過ぎた
+// 位置は忘れ、次回は最初から再生する。時刻を持たない旧レコードは、
+// 起動時の刻印 (stampLegacyLocalArticlePlayPos) で現在時刻を入れて
+// から数えるため、移行直後に一斉に消えることはない。
+export const PLAY_POS_KEEP_MS = 24 * 60 * 60 * 1000;
+
+// 再生位置を覚える最短の長さ。長さが判明していてこれ未満の
+// エピソードは位置を覚えず、次回は常に頭から再生する。長さ不明の
+// ものは従来どおり覚える (fail-open)。
+export const PLAY_POS_MIN_DURATION_SEC = 600;
+
 export function localDbName(env) {
   return isStagingBuild(env) ? 'reader:db:v1:staging' : 'reader:db:v1';
+}
+
+// 保存済み再生位置の実効値 (純関数)。保存時刻から保持期間を過ぎた
+// ものと、長さが判明していて10分未満のものは 0 (最初から再生) に
+// する。時刻が無い旧レコードは、刻印が済むまでの猶予として位置を
+// そのまま返す。長さ不明のものも従来どおり位置を返す。
+export function effectivePlayPos(record, nowMs = Date.now()) {
+  const pos = Number(record && record.play_pos);
+  if (!Number.isFinite(pos) || pos <= 0) return 0;
+  const durationSec = Number(record && record.duration_sec);
+  if (
+    Number.isFinite(durationSec)
+    && durationSec > 0
+    && durationSec < PLAY_POS_MIN_DURATION_SEC
+  ) return 0;
+  const atMs = Number(record && record.play_pos_at);
+  if (Number.isFinite(atMs) && atMs > 0 && nowMs - atMs >= PLAY_POS_KEEP_MS) return 0;
+  return pos;
+}
+
+// 旧レコード (位置はあるが保存時刻が無い) への刻印が必要かどうか。
+export function needsLegacyPlayPosStamp(record) {
+  const pos = Number(record && record.play_pos);
+  const atMs = Number(record && record.play_pos_at);
+  return Number.isFinite(pos) && pos > 0 && !(Number.isFinite(atMs) && atMs > 0);
 }
 
 /* ---- 純粋な計画関数 (IndexedDB に触れない) ---- */
@@ -171,7 +207,7 @@ export function initialReadState({ tomb, pend, guardRead, fetchedAtIso }) {
 
 // ID 解決済みエントリから、IndexedDB へ put する記事レコードを組み立てる。
 // 新規記事は未読。既存記事は既読状態 (is_read / read_at)・再生位置
-// (play_pos) と取り込み日時 (fetched_at: 経過日数の起点) を保ち、
+// (play_pos / play_pos_at) と取り込み日時 (fetched_at: 経過日数の起点) を保ち、
 // メタデータだけ最新化する。existingById が新しいほど、この不変条件
 // (既読を未読へ戻さない・再生位置を減らさない) が実際に守られる。
 // 音声URLは resolveAudioFields の規則で保持・消去する。
@@ -232,6 +268,7 @@ function buildUpsertRecords(existingById, resolved, feed, fetchedAtIso, tombston
       audio_stale: false,
       duration_sec: entry.durationSec ?? null,
       play_pos: 0,
+      play_pos_at: 0,
       is_read: initial.is_read,
       read_at: initial.read_at,
       state_at: initial.state_at,
@@ -391,11 +428,14 @@ export function transferKey(feedId, link) {
 }
 
 // 付け替えで退避する記事の状態 (既読・再生位置・取り込み日時)。
+// 再生位置の保存時刻も一緒に運び、付け替えで保持期間が延びない
+// ようにする。
 function stagedStateOf(record) {
   return {
     is_read: !!record.is_read,
     read_at: record.read_at || '',
     play_pos: record.play_pos || 0,
+    play_pos_at: record.play_pos_at || 0,
     fetched_at: record.fetched_at || '',
   };
 }
@@ -467,6 +507,7 @@ export function applyTransferredState(records, transfer, feedId, existingById) {
       // 勝敗判定が、付け替え前の変更を古いものとして扱わないため)。
       state_at: state.read_at || record.state_at || '',
       play_pos: state.play_pos || 0,
+      play_pos_at: state.play_pos_at || 0,
       fetched_at: state.fetched_at || record.fetched_at,
     };
   });
@@ -491,7 +532,9 @@ export function pruneTransferredState(transfer, keepFeedIds) {
 // 音声URLは経過時間では落とさない。印 (audio_stale) が立っている
 // ものと、最後に新鮮な enclosure を受け取ってから6時間以上経った
 // ものは、URL を保持したまま audioStale として出す (再生タップ時に
-// フィードを取り直してから再生する)。
+// フィードを取り直してから再生する)。再生位置は保存から24時間を
+// 過ぎたものと、長さが判明していて10分未満のものを忘れ、0 として
+// 出す (effectivePlayPos)。
 export function articleRecordToView(record, feedTitle, nowMs = Date.now()) {
   const rawUrl = record.audio_url || '';
   const atMs = Date.parse(record.audio_url_at || '');
@@ -516,7 +559,7 @@ export function articleRecordToView(record, feedTitle, nowMs = Date.now()) {
     audioUrlAt: audioUrl ? (record.audio_url_at || '') : '',
     audioStale: audioUrl ? audioStale : false,
     durationSec: record.duration_sec ?? null,
-    playPos: record.play_pos || 0,
+    playPos: effectivePlayPos(record, nowMs),
     isRead: !!record.is_read,
     starred: !!record.starred,
     starState: record.star_state || '',
@@ -796,6 +839,25 @@ export function loadLocalArticles() {
   return getAll('articles');
 }
 
+// 旧レコード (再生位置はあるが保存時刻が無い) へ現在時刻を刻む。
+// 起動時の読み込みでビュー変換より前に呼ぶ。対象が無ければ何も
+// 書き込まないため、毎回呼んでもよい。戻り値は刻印した件数。
+export async function stampLegacyLocalArticlePlayPos(nowMs = Date.now()) {
+  const db = await openLocalDb();
+  const tx = db.transaction('articles', 'readwrite');
+  const store = tx.objectStore('articles');
+  const records = await requestToPromise(store.getAll());
+  let stamped = 0;
+  for (const record of records || []) {
+    if (!needsLegacyPlayPosStamp(record)) continue;
+    record.play_pos_at = nowMs;
+    store.put(record);
+    stamped += 1;
+  }
+  await txDone(tx);
+  return stamped;
+}
+
 export function putLocalArticles(records) {
   return putAll('articles', records);
 }
@@ -979,12 +1041,13 @@ export async function syncLocalArticleStars(rows) {
   await txDone(tx);
 }
 
-// 再生位置 (秒) を保存する。
+// 再生位置 (秒) と保存時刻を保存する。位置を消すときは時刻も消す。
 // レコードはオブジェクトごと保存する形なので、フィールド追加に
 // DB のバージョン変更は要らない (索引は変えていない)。
-export function setLocalArticlePlayPos(id, posSec) {
+export function setLocalArticlePlayPos(id, posSec, nowMs = Date.now()) {
   return updateArticleRecord(id, (record) => {
     record.play_pos = Number.isFinite(posSec) && posSec > 0 ? Math.floor(posSec) : 0;
+    record.play_pos_at = record.play_pos > 0 ? nowMs : 0;
   });
 }
 
