@@ -1,53 +1,43 @@
 # reader
 
-Web版RSSリーダー `/reader` のフロントエンド (Vue 3 + Vite)。
+This is the Vue 3 and Vite web app for the RSS reader at `/reader`. It lets you read the feeds you follow in newsboat on your phone. Its backend is [reader-gas](https://github.com/freddiefujiwara/reader-gas), which runs on Google Apps Script.
 
-newsboat で読んでいる登録フィードをスマホでも読むための画面で、バックエンドは
-[reader-gas](https://github.com/freddiefujiwara/reader-gas) (Google Apps Script)。
+## How it works
 
-v2 では巡回と表示をクライアントに寄せている。開いたとき (と「更新」操作時) に、
-全フィードをブラウザから取得し、記事と既読を端末の IndexedDB に保存して
-即座に表示する。取得はフィードごとに学習した方式 (fetch_mode) で、直接
-取れるフィードは直接、取れないフィードは url-fetch-gas 経由を先に試し、
-どちらも失敗したらもう一方へフォールバックする。学習結果は reader-gas の
-feeds シートが正本で、list 応答で全端末へ配られる。既読は端末ローカル管理 (サーバー同期しない)。
-YouTube フィードも形式は同じで、fetchUrl が reader-gas の RSS 出力
-(`<exec>?rss=<feedId>`) を指す。フィード一覧の正本とフィード管理は reader-gas。
-既読は v1 のサーバー状態を初回だけ取り込んで引き継ぐ。スター機能は v2 でも継続しており、フィードごとのスター設定（モード・件数・最小秒数）で音声の自動選択に使う。
+- In v2, the browser gets every feed when you open the app or choose Update (`更新`). It saves articles and read status in IndexedDB on the device so it can show them right away.
+- Each feed has a saved fetch method (`fetch_mode`). If the browser can fetch a feed directly, it tries that first. For other feeds, it tries url-fetch-gas first. If the first method fails, it tries the other one. reader-gas stores the learned method in its `feeds` sheet and sends it to all devices in the `list` response.
+- YouTube feeds use the same format. Their `fetchUrl` points to the reader-gas RSS endpoint (`<exec>?rss=<feedId>`). reader-gas stores and manages the main feed list.
+- Read status stays on the device and does not sync to the server. The app imports read status from the v1 server once, on first use.
+- v2 still supports stars. The audio picker uses each feed's star settings: mode, item count, and minimum length in seconds.
 
-- 見た目は xuexi と共通のデザイントークン (生成り背景、朱の primary、白カード) を使う
-- 認証は Google Sign-In → reader-gas が IDトークンを検証してセッションを発行する
-  (許可アカウントの判定はサーバー側のみ。クライアント側では判定しない)
-- 一時アクセスリンク `#share=<トークン>` は読み取り専用セッションに交換し、
-  交換後すぐに URL からトークンを消す。読み取り専用では既読操作を出さない
+## Design and sign-in
 
-## API の接続先
+- The app shares xuexi's design tokens: an off-white background, vermilion as the primary color, and white cards.
+- Sign in with Google. reader-gas checks the ID token and creates a session. Only the server checks which accounts are allowed.
+- A temporary access link (`#share=<トークン>`) gives you a read-only session. The app removes the token from the URL as soon as it has exchanged it. Read-only users do not see controls for marking articles as read.
 
-`src/config.js` の `"<API>"` を、ビルド時に CI が GitHub Secret `API`
-(reader-gas の /exec URL) で置換する (他のアプリと同じ方式)。
-未置換のままビルドすると API_URL は空になり、画面に未設定の案内が出る。
+## API URL
 
-## 開発
+At build time, CI replaces `"<API>"` in `src/config.js` with the GitHub secret `API`, which holds the reader-gas /exec URL. This is the same setup as the other apps. If the placeholder is not replaced, `API_URL` is empty and the app shows a setup message.
+
+## Development
 
 ```sh
 npm install
-npm test          # vitest (単体テスト)
-npm run build     # 本番ビルド (dist/, base=/reader/)
-npm run build:staging  # ステージングビルド (dist-staging/, base=/reader/staging/)
-npm run test:staging   # playwright で公開中のステージングを確認 (e2e/staging.check.js)
+npm test               # Run unit tests with Vitest
+npm run build          # Build for production (dist/, base=/reader/)
+npm run build:staging  # Build for staging (dist-staging/, base=/reader/staging/)
+npm run test:staging   # Check the deployed staging site with Playwright (e2e/staging.check.js)
 ```
 
-セッションの localStorage キーは本番 `reader:session:v1` /
-ステージング `reader:session:v1:staging` で分けている。
-IndexedDB の DB 名も同じ分け方で、本番 `reader:db:v1` /
-ステージング `reader:db:v1:staging`。
+| Storage | Production | Staging |
+| --- | --- | --- |
+| Session key in localStorage | `reader:session:v1` | `reader:session:v1:staging` |
+| IndexedDB database | `reader:db:v1` | `reader:db:v1:staging` |
 
 ## CI
 
-ワークフローファイルは `.github/workflows/` に含めている。
+The workflow files are in `.github/workflows/`.
 
-- `node.js.yml` (Node.js CI): main への push と PR で単体テスト＋ビルドが走り、
-  main への push のときだけ gh-pages へ本番デプロイする (ステージング版も
-  `dist/staging` に同梱する)。
-- `staging.yml` (Deploy Staging Preview): main 以外のブランチへの push で
-  ステージングへデプロイされ、E2E (Playwright) がゲートになる。
+- `node.js.yml` (Node.js CI) runs unit tests and builds on pushes to main and on pull requests. It deploys to production on gh-pages only on pushes to main. The production build also includes the staging build at `dist/staging`.
+- `staging.yml` (Deploy Staging Preview) deploys to staging on pushes to other branches. Playwright end-to-end tests must pass.
