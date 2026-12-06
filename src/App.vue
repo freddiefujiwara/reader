@@ -96,6 +96,7 @@ import {
   setLocalArticleRead,
   setLocalArticleStar,
   setLocalMeta,
+  stampLegacyLocalArticlePlayPos,
   syncLocalArticleStars,
 } from './lib/localDb.js';
 import { normalizeFeedIds } from './lib/feedHash.js';
@@ -784,6 +785,9 @@ const pendingStarMarks = new Map();
 
 // DB の中身を state へ読み直す。未読数はローカルの記事から数える。
 async function reloadLocal() {
+  // 旧レコードの再生位置へ保存時刻を刻んでから読む (移行の猶予)。
+  // 対象が無ければ何も書き込まないため、読み直しのたびに呼んでよい。
+  await stampLegacyLocalArticlePlayPos();
   const [feeds, records] = await Promise.all([loadLocalFeeds(), loadLocalArticles()]);
   const titles = {};
   feeds.forEach((f) => { titles[f.id] = feedDisplayName(f); });
