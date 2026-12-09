@@ -1328,6 +1328,14 @@ button.ghost.active {
   margin: 0;
 }
 
+/* 未読のみ表示で未読が 0 件のとき: 「すべて表示する」を 1 タップで押せる大きさに。 */
+.empty-unread p {
+  margin: 0 0 10px;
+}
+.empty-unread button {
+  min-height: 44px;
+}
+
 /* ---- feed admin ---- */
 .feed-admin-head {
   display: flex;
