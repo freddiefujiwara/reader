@@ -3920,7 +3920,14 @@ onMounted(async () => {
         </p>
         <p v-else-if="loading" class="panel center"><span class="spinner"></span>読み込み中…</p>
         <template v-else>
-          <p v-if="displayArticles.length === 0" class="panel empty-note">記事がありません。</p>
+          <div
+            v-if="displayArticles.length === 0 && state.filter === 'unread'"
+            class="panel empty-note empty-unread"
+          >
+            <p>未読はありません。</p>
+            <button class="ghost" type="button" data-testid="show-all-articles" @click="setFilter('all')">すべて表示する</button>
+          </div>
+          <p v-else-if="displayArticles.length === 0" class="panel empty-note">記事がありません。</p>
           <article
             v-for="a in displayArticles"
             :key="a.id"
