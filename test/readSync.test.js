@@ -39,7 +39,7 @@ import {
   setLocalArticleRead,
   setLocalMeta,
 } from '../src/lib/localDb.js';
-import { buildPushBatch, createReadSync } from '../src/lib/readSync.js';
+import { READ_SYNC_PULL_PAGE_SIZE, buildPushBatch, createReadSync } from '../src/lib/readSync.js';
 import { articleId } from '../src/lib/articleId.js';
 
 const T1 = '2026-11-20T00:00:00.000Z';
@@ -388,7 +388,8 @@ describe('createReadSync (同期の取りまとめ)', () => {
 
   it('pull が複数ページでも追いつくまで取り、full の保留は後続ページで消えない', async () => {
     await saveReadSyncPending({ 'old-pending': { is_read: true, updated_at: T1 } });
-    const firstPage = Array.from({ length: 500 }, (_, i) => ({
+    expect(READ_SYNC_PULL_PAGE_SIZE).toBe(5000);
+    const firstPage = Array.from({ length: 5000 }, (_, i) => ({
       article_id: `page1-${i}`, is_read: true, updated_at: T1,
     }));
     const responses = [
@@ -409,7 +410,7 @@ describe('createReadSync (同期の取りまとめ)', () => {
     expect(send.mock.calls[1][0].since).toBe('w1');
     const pending = await loadReadSyncPending();
     expect(pending['old-pending']).toBeUndefined();
-    expect(Object.keys(pending)).toHaveLength(501);
+    expect(Object.keys(pending)).toHaveLength(5001);
     expect(pending['page1-0']).toEqual({ is_read: true, updated_at: T1 });
     expect(pending['page2-0']).toEqual({ is_read: true, updated_at: T2 });
     expect(await loadReadSyncWatermark()).toBe('w2');
@@ -446,7 +447,7 @@ describe('createReadSync (同期の取りまとめ)', () => {
 
   it('透かしが進まないのに続きがある応答では、同じページを繰り返さない', async () => {
     await saveReadSyncWatermark('w0');
-    const page = Array.from({ length: 500 }, (_, i) => ({
+    const page = Array.from({ length: 5000 }, (_, i) => ({
       article_id: `stuck-${i}`, is_read: true, updated_at: T1,
     }));
     const send = vi.fn(async () => ({ ok: true, states: page, watermark: 'w0', full: false }));

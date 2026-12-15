@@ -20,10 +20,10 @@ import {
 // READ_SYNC_MAX_PULL と揃える)。同一受信時刻のまとまりを切らない
 // ため、実際の応答はこれを超えることがある。これ以上の件数が
 // 返ったら、続きがあるかもしれないので次ページも取りに行く。
-export const READ_SYNC_PULL_PAGE_SIZE = 500;
+export const READ_SYNC_PULL_PAGE_SIZE = 5000;
 
 // 1回の syncNow で送受信を繰り返す最大回数。1回で push 200件・
-// pull 500件以上進むため、通常の遅れはこの範囲で追いつく。
+// pull 5000件以上進むため、通常の遅れはこの範囲で追いつく。
 // 上限に達したら進捗を保存したまま終え、残りは次回に回す。
 export const READ_SYNC_MAX_ROUNDS = 100;
 
@@ -57,7 +57,7 @@ export function createReadSync({
       try {
         // 初回だけ、この端末の既読を outbox へ積む (種まき)。
         await seedReadSyncOutboxIfNeeded();
-        // push の上限 (200件) と pull のページ (500件目安) を
+        // push の上限 (200件) と pull のページ (5000件目安) を
         // 超えた分も、1回の同期で追いつくまで続けて送受信する。
         // 各回で outbox と透かしを保存するため、途中で失敗しても
         // 済んだ分の進捗は失われない。
