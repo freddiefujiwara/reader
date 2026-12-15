@@ -574,7 +574,10 @@ export function articleRecordToView(record, feedTitle, nowMs = Date.now()) {
 // の新しい方を採る (LWW)。
 export const READ_SYNC_OUTBOX_KEY = 'readSyncOutboxV1';
 export const READ_SYNC_PENDING_KEY = 'readSyncPendingV1';
-export const READ_SYNC_WATERMARK_KEY = 'readSyncWatermarkV1';
+// V1 の透かしでは、サーバーのページ境界で同一受信時刻の既読が
+// 飛ばされていた分を差分で回収できない。キーを V2 へ上げ、全端末で
+// 一度だけ full pull して取り直す (seeded フラグと outbox は保つ)。
+export const READ_SYNC_WATERMARK_KEY = 'readSyncWatermarkV2';
 export const READ_SYNC_SEEDED_KEY = 'readSyncSeededV1';
 
 // 1回の同期で送る変更の上限 (サーバー側の上限と揃える)。
