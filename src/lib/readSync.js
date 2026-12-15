@@ -16,6 +16,17 @@ import {
   seedReadSyncOutboxIfNeeded,
 } from './localDb.js';
 
+// サーバーが1回の pull で返す件数の目安 (reader-gas の
+// READ_SYNC_MAX_PULL と揃える)。同一受信時刻のまとまりを切らない
+// ため、実際の応答はこれを超えることがある。これ以上の件数が
+// 返ったら、続きがあるかもしれないので次ページも取りに行く。
+export const READ_SYNC_PULL_PAGE_SIZE = 500;
+
+// 1回の syncNow で送受信を繰り返す最大回数。1回で push 200件・
+// pull 500件以上進むため、通常の遅れはこの範囲で追いつく。
+// 上限に達したら進捗を保存したまま終え、残りは次回に回す。
+export const READ_SYNC_MAX_ROUNDS = 100;
+
 // 送信する変更のまとまり (純関数)。outbox は変更順 (古い順) に
 // 並んでいるので、先頭から上限件数を取る。残りは次回に回る。
 export function buildPushBatch(outbox, max = READ_SYNC_PUSH_MAX) {
@@ -46,27 +57,40 @@ export function createReadSync({
       try {
         // 初回だけ、この端末の既読を outbox へ積む (種まき)。
         await seedReadSyncOutboxIfNeeded();
-        const batch = buildPushBatch(await loadReadSyncOutbox());
-        const since = await loadReadSyncWatermark();
-        const res = await send({ changes: batch, since });
-        if (!res || res.ok !== true) throw new Error('read_sync_failed');
-        // 送信できた分だけ outbox から落とす。送信中に積まれた
-        // 新しい変更は updated_at が違うので残る (dropReadSyncChanges)。
-        if (batch.length) {
-          await saveReadSyncOutbox(dropReadSyncChanges(await loadReadSyncOutbox(), batch));
-        }
-        // 他端末の変更を適用する。適用した分は outbox へ積まない
-        // (localDb 側で担保)。
-        await applyPulledReadStates(
-          Array.isArray(res.states) ? res.states : [],
-          { full: !!res.full }
-        );
-        if (typeof res.watermark === 'string' && res.watermark) {
-          await saveReadSyncWatermark(res.watermark);
+        // push の上限 (200件) と pull のページ (500件目安) を
+        // 超えた分も、1回の同期で追いつくまで続けて送受信する。
+        // 各回で outbox と透かしを保存するため、途中で失敗しても
+        // 済んだ分の進捗は失われない。
+        for (let round = 0; round < READ_SYNC_MAX_ROUNDS; round += 1) {
+          const batch = buildPushBatch(await loadReadSyncOutbox());
+          const since = await loadReadSyncWatermark();
+          const res = await send({ changes: batch, since });
+          if (!res || res.ok !== true) throw new Error('read_sync_failed');
+          // 送信できた分だけ outbox から落とす。送信中に積まれた
+          // 新しい変更は updated_at が違うので残る (dropReadSyncChanges)。
+          if (batch.length) {
+            await saveReadSyncOutbox(dropReadSyncChanges(await loadReadSyncOutbox(), batch));
+          }
+          // 他端末の変更を適用する。適用した分は outbox へ積まない
+          // (localDb 側で担保)。full の保留作り直しは最初の
+          // ページだけで行い、後続ページの保留を消さない。
+          const states = Array.isArray(res.states) ? res.states : [];
+          await applyPulledReadStates(states, { full: round === 0 && !!res.full });
+          const watermark = typeof res.watermark === 'string' ? res.watermark : '';
+          if (watermark) await saveReadSyncWatermark(watermark);
+          const outboxLeft = (await loadReadSyncOutbox()).length;
+          const pullMayContinue = states.length >= READ_SYNC_PULL_PAGE_SIZE;
+          if (!outboxLeft && !pullMayContinue) return { ok: true };
+          // 透かしが進まず、送る分も無いのに続きがある形は
+          // サーバー側の異常。同じページを繰り返し取らないよう止める。
+          if (!outboxLeft && pullMayContinue && (!watermark || watermark === since)) {
+            return { ok: false };
+          }
         }
         return { ok: true };
       } catch {
-        // 失敗したら outbox と透かしはそのまま残す (次回に回る)。
+        // 失敗したら未送信の outbox と未到達の透かしはそのまま
+        // 残す (済んだ回の進捗は保存済み。次回に回る)。
         return { ok: false };
       } finally {
         running = null;

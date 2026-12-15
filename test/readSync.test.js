@@ -13,6 +13,7 @@ import 'fake-indexeddb/auto';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import {
   READ_SYNC_SEEDED_KEY,
+  READ_SYNC_WATERMARK_KEY,
   applyPulledReadStates,
   deleteLocalArticles,
   deleteLocalTombstones,
@@ -370,7 +371,7 @@ describe('createReadSync (同期の取りまとめ)', () => {
     expect(await loadReadSyncWatermark()).toBe('w0');
   });
 
-  it('送信は上限200件までで、残りは次回に回る', async () => {
+  it('送信は200件ずつ続けて送り、1回の同期で outbox を空にする', async () => {
     const many = Array.from({ length: 250 }, (_, i) => ({
       article_id: `cs-many-${i}`, is_read: true, updated_at: T1,
     }));
@@ -378,23 +379,115 @@ describe('createReadSync (同期の取りまとめ)', () => {
     const send = vi.fn(async () => ({ ok: true, states: [], watermark: 'w1' }));
     const sync = createReadSync({ send, enabled: () => true });
     expect(await sync.syncNow()).toEqual({ ok: true });
+    expect(send).toHaveBeenCalledTimes(2);
     expect(send.mock.calls[0][0].changes.length).toBe(200);
-    const left = await loadReadSyncOutbox();
-    expect(left.length).toBe(50);
-    expect(left[0].article_id).toBe('cs-many-200');
+    expect(send.mock.calls[1][0].changes.length).toBe(50);
+    expect(send.mock.calls[1][0].changes[0].article_id).toBe('cs-many-200');
+    expect(await loadReadSyncOutbox()).toEqual([]);
   });
 
-  it('送信中に積まれた新しい変更は、送信済みの除去で消えない', async () => {
-    await saveReadSyncOutbox([{ article_id: 'cs-3', is_read: true, updated_at: T1 }]);
+  it('pull が複数ページでも追いつくまで取り、full の保留は後続ページで消えない', async () => {
+    await saveReadSyncPending({ 'old-pending': { is_read: true, updated_at: T1 } });
+    const firstPage = Array.from({ length: 500 }, (_, i) => ({
+      article_id: `page1-${i}`, is_read: true, updated_at: T1,
+    }));
+    const responses = [
+      { ok: true, states: firstPage, watermark: 'w1', full: true },
+      {
+        ok: true,
+        states: [{ article_id: 'page2-0', is_read: true, updated_at: T2 }],
+        watermark: 'w2',
+        // サーバーが後続でも full を返した形でも、保留を作り直さない。
+        full: true,
+      },
+    ];
+    const send = vi.fn(async () => responses.shift());
+    const sync = createReadSync({ send, enabled: () => true });
+    expect(await sync.syncNow()).toEqual({ ok: true });
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[0][0].since).toBe('');
+    expect(send.mock.calls[1][0].since).toBe('w1');
+    const pending = await loadReadSyncPending();
+    expect(pending['old-pending']).toBeUndefined();
+    expect(Object.keys(pending)).toHaveLength(501);
+    expect(pending['page1-0']).toEqual({ is_read: true, updated_at: T1 });
+    expect(pending['page2-0']).toEqual({ is_read: true, updated_at: T2 });
+    expect(await loadReadSyncWatermark()).toBe('w2');
+  });
+
+  it('途中で失敗しても、済んだ push と pull の進捗は残る', async () => {
+    const many = Array.from({ length: 250 }, (_, i) => ({
+      article_id: `cs-fail-${i}`, is_read: true, updated_at: T1,
+    }));
+    await saveReadSyncOutbox(many);
+    let call = 0;
     const send = vi.fn(async () => {
-      await enqueueReadSyncChanges([{ article_id: 'cs-3', is_read: false, updated_at: T2 }]);
+      call += 1;
+      if (call === 1) {
+        return {
+          ok: true,
+          states: [{ article_id: 'pulled-1', is_read: true, updated_at: T2 }],
+          watermark: 'w1',
+          full: false,
+        };
+      }
+      throw new Error('network');
+    });
+    const sync = createReadSync({ send, enabled: () => true });
+    expect(await sync.syncNow()).toEqual({ ok: false });
+    const left = await loadReadSyncOutbox();
+    expect(left).toHaveLength(50);
+    expect(left[0].article_id).toBe('cs-fail-200');
+    expect(await loadReadSyncWatermark()).toBe('w1');
+    expect(await loadReadSyncPending()).toEqual({
+      'pulled-1': { is_read: true, updated_at: T2 },
+    });
+  });
+
+  it('透かしが進まないのに続きがある応答では、同じページを繰り返さない', async () => {
+    await saveReadSyncWatermark('w0');
+    const page = Array.from({ length: 500 }, (_, i) => ({
+      article_id: `stuck-${i}`, is_read: true, updated_at: T1,
+    }));
+    const send = vi.fn(async () => ({ ok: true, states: page, watermark: 'w0', full: false }));
+    const sync = createReadSync({ send, enabled: () => true });
+    expect(await sync.syncNow()).toEqual({ ok: false });
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(await loadReadSyncWatermark()).toBe('w0');
+  });
+
+  it('透かしは V2 キーで、V1 の値は使わず full pull から始める', async () => {
+    expect(READ_SYNC_WATERMARK_KEY).toBe('readSyncWatermarkV2');
+    await setLocalMeta('readSyncWatermarkV1', 'old-watermark');
+    await enqueueReadSyncChanges([{ article_id: 'cs-v2', is_read: true, updated_at: T1 }]);
+    const send = vi.fn(async () => ({ ok: true, states: [], watermark: 'w-new', full: true }));
+    const sync = createReadSync({ send, enabled: () => true });
+    expect(await sync.syncNow()).toEqual({ ok: true });
+    expect(send.mock.calls[0][0].since).toBe('');
+    expect(send.mock.calls[0][0].changes).toEqual([
+      { article_id: 'cs-v2', is_read: true, updated_at: T1 },
+    ]);
+    expect(await loadReadSyncWatermark()).toBe('w-new');
+    expect(await getLocalMeta('readSyncWatermarkV1')).toBe('old-watermark');
+  });
+
+  it('送信中に積まれた新しい変更は、送信済みの除去で消えず次ラウンドで送られる', async () => {
+    await saveReadSyncOutbox([{ article_id: 'cs-3', is_read: true, updated_at: T1 }]);
+    let call = 0;
+    const send = vi.fn(async () => {
+      call += 1;
+      if (call === 1) {
+        await enqueueReadSyncChanges([{ article_id: 'cs-3', is_read: false, updated_at: T2 }]);
+      }
       return { ok: true, states: [], watermark: 'w1' };
     });
     const sync = createReadSync({ send, enabled: () => true });
     expect(await sync.syncNow()).toEqual({ ok: true });
-    expect(await loadReadSyncOutbox()).toEqual([
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(send.mock.calls[1][0].changes).toEqual([
       { article_id: 'cs-3', is_read: false, updated_at: T2 },
     ]);
+    expect(await loadReadSyncOutbox()).toEqual([]);
   });
 
   it('初回は種まきした既読が送信される', async () => {
