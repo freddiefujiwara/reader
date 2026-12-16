@@ -222,6 +222,14 @@ body {
     padding: 4px 0;
   }
 
+  /* オーナーはアプリ切り替えシート内に管理・ログアウトがあるため、
+     スマホのヘッダーは未読・更新・アプリボタンに絞る。
+     共有リンク (readonly) にはシートが無いのでログアウトは残す。 */
+  .session-note.is-owner .nav-mgmt,
+  .session-note.is-owner .nav-logout {
+    display: none;
+  }
+
   .site-nav ul {
     display: none;
   }

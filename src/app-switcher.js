@@ -1,0 +1,217 @@
+// App switcher shared by the freddiefujiwara.com apps.
+//
+// This file is meant to stay byte-identical in every app (the same
+// arrangement as staging-banner.js), so it is framework independent:
+// plain DOM plus injected styles, no Vue. Each app only decides where
+// the button goes and whether it is shown (owner login only; never
+// for shared/readonly links or signed-out visitors).
+//
+// Links open in a new tab, like article links in reader, so music
+// playback in the current tab keeps going.
+
+export const APP_LINKS = [
+  { name: 'トップ', path: '/', icon: 'apple-touch-icon.png', initial: '藤' },
+  { name: 'ブログ', path: '/blog/', icon: 'apple-touch-icon.png', initial: '文' },
+  { name: '持ち物', path: '/everything-i-own-admin/', icon: 'icon-192.png', initial: '物' },
+  { name: 'ツイート', path: '/tweet/', icon: 'icon-192.png', initial: '呟' },
+  { name: 'アラーム', path: '/alarm/', icon: 'icon-192.png', initial: '覚' },
+  { name: '健康', path: '/health/', icon: 'icon-192.png', initial: '健' },
+  { name: '資産', path: '/asset/', icon: 'icon-192.png', initial: '資' },
+  { name: 'SNS Analytics', path: '/social/', icon: 'icon-192.png', initial: '析' },
+  { name: 'バケットリスト', path: '/bucket-list-admin/', icon: 'icon-192.png', initial: '夢' },
+  { name: '学习', path: '/xuexi/', icon: 'icon-192.png', initial: '学' },
+  { name: 'リーダー', path: '/reader/', icon: 'icon-192.png', initial: '読' },
+  { name: '音楽管理', path: '/music-admin/', icon: 'icon-192.png', initial: '歌' },
+  { name: 'AI', path: '/ai/', icon: 'icon-192.png', initial: '智' },
+  { name: 'Gmail', path: '/gmail/', icon: 'icon-192.png', initial: '郵' },
+  { name: 'タスク', path: '/tasks/', icon: 'icon-192.png', initial: '務' },
+];
+
+export function shouldShowAppSwitcher(session) {
+  return session?.role === 'owner';
+}
+
+export function isCurrentApp(pathname, appPath) {
+  if (!pathname) return false;
+  if (appPath === '/') return pathname === '/' || pathname === '/staging/';
+  return pathname === appPath.slice(0, -1) || pathname.startsWith(appPath);
+}
+
+export function appLinksFor({ staging = false, currentPath = '' } = {}) {
+  return APP_LINKS.map((app) => {
+    const href = staging
+      ? (app.path === '/' ? '/staging/' : `${app.path}staging/`)
+      : app.path;
+    return {
+      ...app,
+      href,
+      iconHref: `${href}${app.icon}`,
+      current: isCurrentApp(currentPath, app.path),
+    };
+  });
+}
+
+const STYLE_ID = 'app-switcher-style';
+
+function ensureStyle(doc) {
+  if (doc.getElementById(STYLE_ID)) return;
+  const style = doc.createElement('style');
+  style.id = STYLE_ID;
+  style.textContent = `
+.app-switcher-button{width:38px;height:38px;flex:none;display:grid;place-items:center;padding:0;border:1px solid var(--border,#e3ddd0);border-radius:11px;background:var(--surface,#fff);cursor:pointer}
+.app-switcher-dots{display:grid;grid-template-columns:repeat(3,5px);gap:3px}
+.app-switcher-dots i{width:5px;height:5px;border-radius:50%;background:var(--link,#b23a1f)}
+.app-switcher-overlay{position:fixed;inset:0;z-index:200;background:rgba(34,29,22,.45);display:flex;align-items:flex-end;justify-content:center}
+.app-switcher-sheet{width:100%;max-width:560px;max-height:88dvh;overflow:auto;background:var(--bg,#fbfaf7);color:var(--text,#221d16);border-radius:24px 24px 0 0;padding:10px 20px calc(18px + env(safe-area-inset-bottom,0px));box-shadow:var(--shadow,0 10px 30px rgba(64,42,20,.18));font-family:inherit}
+.app-switcher-handle{width:44px;height:5px;border-radius:999px;background:var(--border,#e3ddd0);margin:2px auto 14px}
+.app-switcher-title{font-family:"Shippori Mincho B1","Hiragino Mincho ProN","Yu Mincho",serif;font-size:20px;font-weight:700;line-height:1.3}
+.app-switcher-note{color:var(--muted,#5d5546);font-size:13px;margin:2px 0 16px}
+.app-switcher-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 8px}
+.app-switcher-item{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--text,#221d16);text-decoration:none;font-size:11.5px;line-height:1.35;text-align:center;word-break:break-word}
+.app-switcher-icon{width:52px;height:52px;border-radius:14px;object-fit:cover;display:block;background:var(--surface-elevated,#f7e9e2)}
+.app-switcher-fallback{display:flex;align-items:center;justify-content:center;background:var(--link,#b23a1f);color:var(--bg,#fbfaf7);font-family:"Shippori Mincho B1","Hiragino Mincho ProN","Yu Mincho",serif;font-size:24px;font-weight:700}
+.app-switcher-item.is-current .app-switcher-icon{outline:2px solid var(--link,#b23a1f);outline-offset:2px}
+.app-switcher-item.is-current{color:var(--link,#b23a1f);font-weight:700}
+.app-switcher-actions{display:flex;justify-content:center;gap:28px;margin-top:20px;padding-top:14px;border-top:1px solid var(--border,#e3ddd0)}
+.app-switcher-action{background:none;border:0;color:var(--muted,#5d5546);font:inherit;font-size:13px;padding:6px 4px;cursor:pointer}
+@media (min-width:721px){
+  .app-switcher-overlay{align-items:flex-start;justify-content:flex-end;background:rgba(34,29,22,.28)}
+  .app-switcher-sheet{width:380px;margin:72px 16px 0;border-radius:20px;padding:18px 20px}
+  .app-switcher-handle{display:none}
+  .app-switcher-actions.mobile-only{display:none}
+}
+@media (prefers-reduced-motion:no-preference){
+  .app-switcher-sheet{animation:app-switcher-in .18s ease-out}
+  @keyframes app-switcher-in{from{transform:translateY(12px);opacity:.6}to{transform:none;opacity:1}}
+}`;
+  doc.head.appendChild(style);
+}
+
+// Wires `buttonEl` as the 9-dot launcher. Options:
+//   staging: link to the staging builds instead of production
+//   currentPath: string, or a function returning the current pathname
+//   extraActions: [{ label, onClick }] shown at the sheet bottom
+//   extraActionsMobileOnly: hide extraActions on wide screens
+// Returns a dispose function.
+export function mountAppSwitcher(buttonEl, options = {}) {
+  const doc = buttonEl.ownerDocument;
+  ensureStyle(doc);
+  buttonEl.classList.add('app-switcher-button');
+  buttonEl.setAttribute('aria-label', 'アプリを切り替える');
+  buttonEl.setAttribute('aria-haspopup', 'dialog');
+  buttonEl.setAttribute('aria-expanded', 'false');
+  if (!buttonEl.querySelector('.app-switcher-dots')) {
+    const dots = doc.createElement('span');
+    dots.className = 'app-switcher-dots';
+    dots.setAttribute('aria-hidden', 'true');
+    for (let i = 0; i < 9; i++) dots.appendChild(doc.createElement('i'));
+    buttonEl.appendChild(dots);
+  }
+
+  let overlay = null;
+
+  function close() {
+    if (!overlay) return;
+    overlay.remove();
+    overlay = null;
+    buttonEl.setAttribute('aria-expanded', 'false');
+    doc.removeEventListener('keydown', onKeydown);
+  }
+
+  function onKeydown(event) {
+    if (event.key === 'Escape') close();
+  }
+
+  function open() {
+    if (overlay) return close();
+    const currentPath = typeof options.currentPath === 'function'
+      ? options.currentPath()
+      : (options.currentPath ?? doc.location?.pathname ?? '');
+    overlay = doc.createElement('div');
+    overlay.className = 'app-switcher-overlay';
+    overlay.addEventListener('click', (event) => {
+      if (event.target === overlay) close();
+    });
+
+    const sheet = doc.createElement('div');
+    sheet.className = 'app-switcher-sheet';
+    sheet.setAttribute('role', 'dialog');
+    sheet.setAttribute('aria-modal', 'true');
+    sheet.setAttribute('aria-label', 'アプリ');
+
+    const handle = doc.createElement('div');
+    handle.className = 'app-switcher-handle';
+    sheet.appendChild(handle);
+
+    const title = doc.createElement('div');
+    title.className = 'app-switcher-title';
+    title.textContent = 'アプリ';
+    sheet.appendChild(title);
+
+    const note = doc.createElement('p');
+    note.className = 'app-switcher-note';
+    note.textContent = '新しいタブで開きます（再生は続きます）';
+    sheet.appendChild(note);
+
+    const grid = doc.createElement('div');
+    grid.className = 'app-switcher-grid';
+    for (const app of appLinksFor({ staging: !!options.staging, currentPath })) {
+      const a = doc.createElement('a');
+      a.className = `app-switcher-item${app.current ? ' is-current' : ''}`;
+      a.href = app.href;
+      a.target = '_blank';
+      a.rel = 'noopener';
+      if (app.current) a.setAttribute('aria-current', 'page');
+      const img = doc.createElement('img');
+      img.className = 'app-switcher-icon';
+      img.src = app.iconHref;
+      img.alt = '';
+      img.loading = 'lazy';
+      img.addEventListener('error', () => {
+        const fallback = doc.createElement('span');
+        fallback.className = 'app-switcher-icon app-switcher-fallback';
+        fallback.textContent = app.initial;
+        img.replaceWith(fallback);
+      });
+      a.appendChild(img);
+      const label = doc.createElement('span');
+      label.textContent = app.name;
+      a.appendChild(label);
+      a.addEventListener('click', (event) => {
+        // The current app needs no new tab; just close the sheet.
+        if (app.current) event.preventDefault();
+        close();
+      });
+      grid.appendChild(a);
+    }
+    sheet.appendChild(grid);
+
+    if (options.extraActions?.length) {
+      const actions = doc.createElement('div');
+      actions.className = `app-switcher-actions${options.extraActionsMobileOnly ? ' mobile-only' : ''}`;
+      for (const action of options.extraActions) {
+        const btn = doc.createElement('button');
+        btn.type = 'button';
+        btn.className = 'app-switcher-action';
+        btn.textContent = action.label;
+        btn.addEventListener('click', () => {
+          close();
+          action.onClick();
+        });
+        actions.appendChild(btn);
+      }
+      sheet.appendChild(actions);
+    }
+
+    overlay.appendChild(sheet);
+    doc.body.appendChild(overlay);
+    buttonEl.setAttribute('aria-expanded', 'true');
+    doc.addEventListener('keydown', onKeydown);
+  }
+
+  buttonEl.addEventListener('click', open);
+  return () => {
+    close();
+    buttonEl.removeEventListener('click', open);
+  };
+}

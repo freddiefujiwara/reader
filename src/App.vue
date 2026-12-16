@@ -1,6 +1,8 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { API_URL, GOOGLE_CLIENT_ID } from './config.js';
+import { mountAppSwitcher, shouldShowAppSwitcher } from './app-switcher.js';
+import { isStagingBuild } from './staging-banner.js';
 import {
   deleteFeed,
   exchangeSession,
@@ -314,6 +316,39 @@ watch(() => form.value.url, () => {
 
 const isReadonly = computed(() => session.value?.role === 'readonly');
 const isOwner = computed(() => session.value?.role === 'owner');
+// アプリ切り替え (ヘッダー右端の9点ボタン→シート) はオーナーのみ。
+// 共有リンク・ログイン前には出さない。リンクは新しいタブで開くので
+// 再生は続く。スマホでは管理・ログアウトをシート内へ移す
+// (ヘッダー側は CSS で隠す)。
+const showAppSwitcher = computed(() => shouldShowAppSwitcher(session.value));
+const appSwitcherButton = ref(null);
+let disposeAppSwitcher = null;
+async function setupAppSwitcher() {
+  if (disposeAppSwitcher || !showAppSwitcher.value) return;
+  await nextTick();
+  if (disposeAppSwitcher || !appSwitcherButton.value) return;
+  disposeAppSwitcher = mountAppSwitcher(appSwitcherButton.value, {
+    staging: isStagingBuild(),
+    currentPath: () => location.pathname,
+    extraActions: [
+      { label: '管理', onClick: () => openFeedAdmin() },
+      { label: 'ログアウト', onClick: () => signOut() },
+    ],
+    extraActionsMobileOnly: true,
+  });
+}
+watch(showAppSwitcher, (show) => {
+  if (show) {
+    setupAppSwitcher();
+  } else if (disposeAppSwitcher) {
+    disposeAppSwitcher();
+    disposeAppSwitcher = null;
+  }
+});
+onMounted(setupAppSwitcher);
+onUnmounted(() => {
+  if (disposeAppSwitcher) disposeAppSwitcher();
+});
 // YouTube フィードの ID 集合。記事が YouTube 由来かどうかは、
 // フィードの保存 URL からチャンネル ID かプレイリスト ID が取れるか
 // で判定する (サーバー側の RSS 出し分けと同じ判定)。
@@ -3704,7 +3739,7 @@ onMounted(async () => {
         </span>
       </a>
       <span></span>
-      <span class="session-note">
+      <span class="session-note" :class="{ 'is-owner': showAppSwitcher }">
         <button
           v-if="session && unreadTotalCount > 0"
           class="unread-pill"
@@ -3721,6 +3756,7 @@ onMounted(async () => {
         >{{ refreshing ? '更新中…' : '更新' }}</button>
         <button v-if="session && isOwner" class="ghost nav-mgmt" type="button" @click="openFeedAdmin">管理</button>
         <button v-if="session" class="nav-logout" type="button" @click="signOut">ログアウト</button>
+        <button v-if="showAppSwitcher" ref="appSwitcherButton" type="button" aria-label="アプリを切り替える"></button>
       </span>
     </nav>
     <div class="layout" :class="{ 'has-player': !!currentEpisode }">

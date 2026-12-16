@@ -1,0 +1,160 @@
+// アプリ切り替え (案A: 9点ボタン→シート) のテスト。
+// 表示条件 (オーナーのみ)、本番/ステージングのリンク生成、
+// 現在アプリ判定、新しいタブで開くこと、シートの開閉を固定する。
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import {
+  APP_LINKS,
+  appLinksFor,
+  isCurrentApp,
+  mountAppSwitcher,
+  shouldShowAppSwitcher,
+} from '../src/app-switcher.js';
+
+describe('shouldShowAppSwitcher', () => {
+  it('owner のときだけ出す', () => {
+    expect(shouldShowAppSwitcher({ role: 'owner' })).toBe(true);
+  });
+  it('共有リンク (readonly) とログイン前は出さない', () => {
+    expect(shouldShowAppSwitcher({ role: 'readonly' })).toBe(false);
+    expect(shouldShowAppSwitcher(null)).toBe(false);
+    expect(shouldShowAppSwitcher(undefined)).toBe(false);
+  });
+});
+
+describe('appLinksFor', () => {
+  it('15件を STAGING_LINKS と同じ順序で返す', () => {
+    const links = appLinksFor();
+    expect(links).toHaveLength(15);
+    expect(links.map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
+    expect(links[0].href).toBe('/');
+    expect(links.find((l) => l.name === 'AI').href).toBe('/ai/');
+    expect(links.find((l) => l.name === 'リーダー').href).toBe('/reader/');
+  });
+
+  it('アイコンは同一オリジン絶対パスで、トップ/ブログだけ apple-touch-icon', () => {
+    const links = appLinksFor();
+    expect(links.find((l) => l.name === 'トップ').iconHref).toBe('/apple-touch-icon.png');
+    expect(links.find((l) => l.name === 'ブログ').iconHref).toBe('/blog/apple-touch-icon.png');
+    expect(links.find((l) => l.name === '健康').iconHref).toBe('/health/icon-192.png');
+  });
+
+  it('ステージングでは同士へ遷移する', () => {
+    const links = appLinksFor({ staging: true });
+    expect(links.find((l) => l.name === 'トップ').href).toBe('/staging/');
+    expect(links.find((l) => l.name === '資産').href).toBe('/asset/staging/');
+    expect(links.find((l) => l.name === '資産').iconHref).toBe('/asset/staging/icon-192.png');
+  });
+
+  it('現在アプリに current が付く', () => {
+    const links = appLinksFor({ currentPath: '/reader/すべて' });
+    expect(links.find((l) => l.name === 'リーダー').current).toBe(true);
+    expect(links.filter((l) => l.current)).toHaveLength(1);
+  });
+});
+
+describe('isCurrentApp', () => {
+  it('トップは完全一致だけ', () => {
+    expect(isCurrentApp('/', '/')).toBe(true);
+    expect(isCurrentApp('/staging/', '/')).toBe(true);
+    expect(isCurrentApp('/reader/', '/')).toBe(false);
+  });
+  it('末尾スラッシュ無しと深いパス・ステージングでも判定できる', () => {
+    expect(isCurrentApp('/reader', '/reader/')).toBe(true);
+    expect(isCurrentApp('/reader/admin', '/reader/')).toBe(true);
+    expect(isCurrentApp('/reader/staging/', '/reader/')).toBe(true);
+    expect(isCurrentApp('/readers/', '/reader/')).toBe(false);
+    expect(isCurrentApp('', '/reader/')).toBe(false);
+  });
+});
+
+describe('mountAppSwitcher', () => {
+  let button;
+  let dispose;
+
+  beforeEach(() => {
+    document.body.innerHTML = '';
+    button = document.createElement('button');
+    document.body.appendChild(button);
+  });
+
+  afterEach(() => {
+    if (dispose) dispose();
+    dispose = null;
+  });
+
+  it('9点ボタンになり、押すとシートが開いて新しいタブ用リンクが並ぶ', () => {
+    dispose = mountAppSwitcher(button, { currentPath: '/reader/' });
+    expect(button.getAttribute('aria-label')).toBe('アプリを切り替える');
+    expect(button.querySelectorAll('.app-switcher-dots i')).toHaveLength(9);
+
+    button.click();
+    const sheet = document.querySelector('.app-switcher-sheet');
+    expect(sheet).not.toBeNull();
+    expect(sheet.textContent).toContain('新しいタブで開きます（再生は続きます）');
+    const items = sheet.querySelectorAll('.app-switcher-item');
+    expect(items).toHaveLength(15);
+    for (const item of items) {
+      expect(item.target).toBe('_blank');
+      expect(item.rel).toContain('noopener');
+    }
+    const current = sheet.querySelector('.app-switcher-item.is-current');
+    expect(current.textContent).toContain('リーダー');
+    expect(current.getAttribute('aria-current')).toBe('page');
+    expect(button.getAttribute('aria-expanded')).toBe('true');
+  });
+
+  it('現在アプリを押しても遷移せずシートが閉じる', () => {
+    dispose = mountAppSwitcher(button, { currentPath: '/reader/' });
+    button.click();
+    const current = document.querySelector('.app-switcher-item.is-current');
+    const event = new MouseEvent('click', { bubbles: true, cancelable: true });
+    current.dispatchEvent(event);
+    expect(event.defaultPrevented).toBe(true);
+    expect(document.querySelector('.app-switcher-sheet')).toBeNull();
+  });
+
+  it('外側タップと Esc で閉じる', () => {
+    dispose = mountAppSwitcher(button, { currentPath: '/reader/' });
+    button.click();
+    document.querySelector('.app-switcher-overlay').click();
+    expect(document.querySelector('.app-switcher-sheet')).toBeNull();
+
+    button.click();
+    document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+    expect(document.querySelector('.app-switcher-sheet')).toBeNull();
+    expect(button.getAttribute('aria-expanded')).toBe('false');
+  });
+
+  it('アイコン読み込み失敗で頭文字タイルに落ちる', () => {
+    dispose = mountAppSwitcher(button, { currentPath: '/reader/' });
+    button.click();
+    const img = document.querySelector('.app-switcher-item img');
+    img.dispatchEvent(new Event('error'));
+    const fallback = document.querySelector('.app-switcher-fallback');
+    expect(fallback).not.toBeNull();
+    expect(fallback.textContent).toBe('藤');
+  });
+
+  it('extraActions はシート下部に出て、押すと閉じてから呼ばれる', () => {
+    const onAdmin = vi.fn();
+    dispose = mountAppSwitcher(button, {
+      currentPath: '/reader/',
+      extraActions: [{ label: '管理', onClick: onAdmin }],
+      extraActionsMobileOnly: true,
+    });
+    button.click();
+    const actions = document.querySelector('.app-switcher-actions');
+    expect(actions.classList.contains('mobile-only')).toBe(true);
+    actions.querySelector('button').click();
+    expect(onAdmin).toHaveBeenCalledTimes(1);
+    expect(document.querySelector('.app-switcher-sheet')).toBeNull();
+  });
+
+  it('dispose でボタンが無効になる', () => {
+    dispose = mountAppSwitcher(button, { currentPath: '/reader/' });
+    dispose();
+    dispose = null;
+    button.click();
+    expect(document.querySelector('.app-switcher-sheet')).toBeNull();
+  });
+});
