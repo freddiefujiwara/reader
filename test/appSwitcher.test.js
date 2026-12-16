@@ -57,6 +57,34 @@ describe('appLinksFor', () => {
   });
 });
 
+describe('appLinksFor overrides', () => {
+  it('上書きがあるアプリだけ href が差し替わり、アイコンは従来パス', () => {
+    const links = appLinksFor({ overrides: { 'portfolio-treemap': 'https://example.com/state' } });
+    const treemap = links.find((l) => l.name === '構成図');
+    expect(treemap.href).toBe('https://example.com/state');
+    expect(treemap.iconHref).toBe('/portfolio-treemap/icon-192.png');
+    expect(links.find((l) => l.name === '資産').href).toBe('/asset/');
+  });
+  it('未受信・不正な上書きでは従来URLのまま', () => {
+    for (const overrides of [null, undefined, {}, { 'portfolio-treemap': 'http://example.com/' }, { 'portfolio-treemap': 42 }]) {
+      const links = appLinksFor({ overrides });
+      expect(links.find((l) => l.name === '構成図').href).toBe('/portfolio-treemap/');
+    }
+  });
+  it('シート表示時に overrides 関数が読まれる', () => {
+    const button = document.createElement('button');
+    document.body.appendChild(button);
+    const dispose = mountAppSwitcher(button, {
+      currentPath: '/reader/',
+      overrides: () => ({ 'portfolio-treemap': 'https://example.com/state' }),
+    });
+    button.click();
+    const items = [...document.querySelectorAll('.app-switcher-item')];
+    expect(items.find((a) => a.textContent.includes('構成図')).href).toBe('https://example.com/state');
+    dispose();
+  });
+});
+
 describe('isCurrentApp', () => {
   it('トップは完全一致だけ', () => {
     expect(isCurrentApp('/', '/')).toBe(true);

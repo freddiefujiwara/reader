@@ -40,15 +40,23 @@ export function isCurrentApp(pathname, appPath) {
   return pathname === appPath.slice(0, -1) || pathname.startsWith(appPath);
 }
 
-export function appLinksFor({ staging = false, currentPath = '' } = {}) {
+// overrides: サーバーがオーナーセッションにだけ配るリンク上書き
+// ({ 'portfolio-treemap': 'https://...' })。状態埋め込み URL など
+// 公開リポジトリへ入れないリンク用で、受け取った側はメモリ保持のみ。
+// キーはパスのスラッシュを除いたもの。https の値だけを通す。
+export function appLinksFor({ staging = false, currentPath = '', overrides = null } = {}) {
   return APP_LINKS.map((app) => {
-    const href = staging && !app.noStaging
-      ? (app.path === '/' ? '/staging/' : `${app.path}staging/`)
-      : app.path;
+    const key = app.path.replace(/^\/+|\/+$/g, '');
+    const override = overrides && typeof overrides === 'object' ? overrides[key] : '';
+    const href = typeof override === 'string' && /^https:\/\/[^\s]+$/.test(override.trim())
+      ? override.trim()
+      : staging && !app.noStaging
+        ? (app.path === '/' ? '/staging/' : `${app.path}staging/`)
+        : app.path;
     return {
       ...app,
       href,
-      iconHref: `${href}${app.icon}`,
+      iconHref: `${staging && !app.noStaging ? (app.path === '/' ? '/staging/' : `${app.path}staging/`) : app.path}${app.icon}`,
       current: isCurrentApp(currentPath, app.path),
     };
   });
@@ -95,6 +103,7 @@ function ensureStyle(doc) {
 //   currentPath: string, or a function returning the current pathname
 //   extraActions: [{ label, onClick }] shown at the sheet bottom
 //   extraActionsMobileOnly: hide extraActions on wide screens
+//   overrides: link overrides object, or a function returning it
 // Returns a dispose function.
 export function mountAppSwitcher(buttonEl, options = {}) {
   const doc = buttonEl.ownerDocument;
@@ -158,7 +167,8 @@ export function mountAppSwitcher(buttonEl, options = {}) {
 
     const grid = doc.createElement('div');
     grid.className = 'app-switcher-grid';
-    for (const app of appLinksFor({ staging: !!options.staging, currentPath })) {
+    const overrides = typeof options.overrides === 'function' ? options.overrides() : options.overrides;
+    for (const app of appLinksFor({ staging: !!options.staging, currentPath, overrides })) {
       const a = doc.createElement('a');
       a.className = `app-switcher-item${app.current ? ' is-current' : ''}`;
       a.href = app.href;

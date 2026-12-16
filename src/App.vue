@@ -322,6 +322,8 @@ const isOwner = computed(() => session.value?.role === 'owner');
 // (ヘッダー側は CSS で隠す)。
 const showAppSwitcher = computed(() => shouldShowAppSwitcher(session.value));
 const appSwitcherButton = ref(null);
+// サーバーがオーナーだけに配るリンク上書き。メモリ保持のみで永続化しない。
+const appSwitcherOverrides = ref(null);
 let disposeAppSwitcher = null;
 async function setupAppSwitcher() {
   if (disposeAppSwitcher || !showAppSwitcher.value) return;
@@ -330,6 +332,7 @@ async function setupAppSwitcher() {
   disposeAppSwitcher = mountAppSwitcher(appSwitcherButton.value, {
     staging: isStagingBuild(),
     currentPath: () => location.pathname,
+    overrides: () => appSwitcherOverrides.value,
     extraActions: [
       { label: '管理', onClick: () => openFeedAdmin() },
       { label: 'ログアウト', onClick: () => signOut() },
@@ -752,6 +755,7 @@ async function refreshOnce() {
       // だけ含まれる。読み取り専用では届かないため設定なしのままに
       // なり、依頼も出ない)。保持はメモリだけ (永続化しない)。
       setAudioTriggerConfig(payload.audioTrigger);
+      appSwitcherOverrides.value = payload.appSwitcherOverrides || null;
       if (needImport) importPayload = payload;
       if (Array.isArray(payload.articles)) starRows = payload.articles;
       listOk = true;
