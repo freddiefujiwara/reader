@@ -22,25 +22,30 @@ describe('shouldShowAppSwitcher', () => {
 });
 
 describe('appLinksFor', () => {
-  it('15件を STAGING_LINKS と同じ順序で返す', () => {
+  it('15件を返し、トップは無く構成図が資産の次にある', () => {
     const links = appLinksFor();
     expect(links).toHaveLength(15);
     expect(links.map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
-    expect(links[0].href).toBe('/');
+    expect(links[0].href).toBe('/blog/');
+    expect(links.find((l) => l.name === 'トップ')).toBeUndefined();
+    const names = links.map((l) => l.name);
+    expect(names.indexOf('構成図')).toBe(names.indexOf('資産') + 1);
+    expect(links.find((l) => l.name === '構成図').href).toBe('/portfolio-treemap/');
     expect(links.find((l) => l.name === 'AI').href).toBe('/ai/');
     expect(links.find((l) => l.name === 'リーダー').href).toBe('/reader/');
   });
 
-  it('アイコンは同一オリジン絶対パスで、トップ/ブログだけ apple-touch-icon', () => {
+  it('アイコンは同一オリジン絶対パスで、ブログだけ apple-touch-icon', () => {
     const links = appLinksFor();
-    expect(links.find((l) => l.name === 'トップ').iconHref).toBe('/apple-touch-icon.png');
     expect(links.find((l) => l.name === 'ブログ').iconHref).toBe('/blog/apple-touch-icon.png');
     expect(links.find((l) => l.name === '健康').iconHref).toBe('/health/icon-192.png');
   });
 
   it('ステージングでは同士へ遷移する', () => {
     const links = appLinksFor({ staging: true });
-    expect(links.find((l) => l.name === 'トップ').href).toBe('/staging/');
+    expect(links.find((l) => l.name === 'ブログ').href).toBe('/blog/staging/');
+    // 構成図はステージングが無いので本番へ開く
+    expect(links.find((l) => l.name === '構成図').href).toBe('/portfolio-treemap/');
     expect(links.find((l) => l.name === '資産').href).toBe('/asset/staging/');
     expect(links.find((l) => l.name === '資産').iconHref).toBe('/asset/staging/icon-192.png');
   });
@@ -132,7 +137,7 @@ describe('mountAppSwitcher', () => {
     img.dispatchEvent(new Event('error'));
     const fallback = document.querySelector('.app-switcher-fallback');
     expect(fallback).not.toBeNull();
-    expect(fallback.textContent).toBe('藤');
+    expect(fallback.textContent).toBe('文');
   });
 
   it('extraActions はシート下部に出て、押すと閉じてから呼ばれる', () => {

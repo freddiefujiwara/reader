@@ -10,13 +10,16 @@
 // playback in the current tab keeps going.
 
 export const APP_LINKS = [
-  { name: 'トップ', path: '/', icon: 'apple-touch-icon.png', initial: '藤' },
+  // トップ (/) はブログと被るため入れない (2026-12-17 本人決定)。
   { name: 'ブログ', path: '/blog/', icon: 'apple-touch-icon.png', initial: '文' },
   { name: '持ち物', path: '/everything-i-own-admin/', icon: 'icon-192.png', initial: '物' },
   { name: 'ツイート', path: '/tweet/', icon: 'icon-192.png', initial: '呟' },
   { name: 'アラーム', path: '/alarm/', icon: 'icon-192.png', initial: '覚' },
   { name: '健康', path: '/health/', icon: 'icon-192.png', initial: '健' },
   { name: '資産', path: '/asset/', icon: 'icon-192.png', initial: '資' },
+  // ポートフォリオ構成図。ステージングと icon-192.png が無いため、
+  // ステージングでも本番へ開き、アイコンは頭文字タイルに落ちる。
+  { name: '構成図', path: '/portfolio-treemap/', icon: 'icon-192.png', initial: '構', noStaging: true },
   { name: 'SNS Analytics', path: '/social/', icon: 'icon-192.png', initial: '析' },
   { name: 'バケットリスト', path: '/bucket-list-admin/', icon: 'icon-192.png', initial: '夢' },
   { name: '学习', path: '/xuexi/', icon: 'icon-192.png', initial: '学' },
@@ -39,7 +42,7 @@ export function isCurrentApp(pathname, appPath) {
 
 export function appLinksFor({ staging = false, currentPath = '' } = {}) {
   return APP_LINKS.map((app) => {
-    const href = staging
+    const href = staging && !app.noStaging
       ? (app.path === '/' ? '/staging/' : `${app.path}staging/`)
       : app.path;
     return {
