@@ -282,14 +282,26 @@ export function markAllReadScope(state, feedId = '', category = '') {
   return scopedFeedIds;
 }
 
-export function markAllReadInList(state, feedId = '', category = '') {
+// articleFilter を渡すと、スコープ内でもその条件に合う未読だけが対象に
+// なる (再生可能タブでは再生可能な記事だけ)。未読数は対象件数分だけ減らす。
+export function markAllReadInList(state, feedId = '', category = '', articleFilter = null) {
+  const targetIds = new Set(
+    markAllReadTargets(state, feedId, category, articleFilter).map((a) => a.id)
+  );
+  const readByFeed = {};
+  const articles = (Array.isArray(state.articles) ? state.articles : []).map((a) => {
+    if (!a || typeof a !== 'object' || !targetIds.has(a.id)) return a;
+    readByFeed[a.feedId] = (readByFeed[a.feedId] || 0) + 1;
+    return { ...a, isRead: true };
+  });
   const scopedFeedIds = markAllReadScope(state, feedId, category);
   const all = !feedId && !category;
-  const articles = (Array.isArray(state.articles) ? state.articles : []).map((a) =>
-    !a || typeof a !== 'object' ? a : all || scopedFeedIds[a.feedId] ? { ...a, isRead: true } : a
-  );
   const feeds = (Array.isArray(state.feeds) ? state.feeds : []).map((f) => {
     if (!f || typeof f !== 'object') return f;
+    if (articleFilter) {
+      if (!readByFeed[f.id]) return f;
+      return { ...f, unreadCount: Math.max(0, (f.unreadCount || 0) - readByFeed[f.id]) };
+    }
     if (!all && !scopedFeedIds[f.id]) return f;
     return { ...f, unreadCount: 0 };
   });
@@ -299,11 +311,16 @@ export function markAllReadInList(state, feedId = '', category = '') {
 // すべて既読の対象になる記事 (スコープ内の未読) を返す。範囲の決め方は
 // markAllReadInList と一致させる。確認文言の件数表示と、実行時に
 // DB へ書く対象 ID を決めるために使う。
-export function markAllReadTargets(state, feedId = '', category = '') {
+export function markAllReadTargets(state, feedId = '', category = '', articleFilter = null) {
   const scopedFeedIds = markAllReadScope(state, feedId, category);
   const all = !feedId && !category;
   return (Array.isArray(state.articles) ? state.articles : []).filter(
-    (a) => a && typeof a === 'object' && !a.isRead && (all || scopedFeedIds[a.feedId])
+    (a) =>
+      a &&
+      typeof a === 'object' &&
+      !a.isRead &&
+      (all || scopedFeedIds[a.feedId]) &&
+      (!articleFilter || articleFilter(a))
   );
 }
 

@@ -429,7 +429,10 @@ describe('再生可能な記事の絞り込み', () => {
     expect(playable.getAttribute('aria-pressed')).toBe('true');
     expect(articleTitles()).toEqual(['記事A']); // 既読でも再生ボタンがあれば表示する。
     expect(el.querySelectorAll('.article-card .play-btn')).toHaveLength(1);
-    expect(el.querySelector('.mark-all-btn')).toBeNull();
+    // 再生可能タブでも「すべて既読」は出る。ただし再生可能な未読が
+    // 無い (記事Aは既読) ので押せない。
+    expect(el.querySelector('.mark-all-btn')).toBeTruthy();
+    expect(el.querySelector('.mark-all-btn').disabled).toBe(true);
 
     findButton(el.querySelector('.category-chips'), 'private').click();
     await flushUntil(() => path() === '/reader/private/playable');
