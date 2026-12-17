@@ -15,6 +15,7 @@
 //   /reader/<ジャンル>/<フィードID>/unread
 //   /reader/すべて/unread、/reader/すべて/<フィードID>/unread
 //   /reader/unread                  ジャンル無選択＋未読のみ
+// 末尾の /playable は再生可能な記事のみ (ジャンル名または「すべて」の後)。
 // ステージングはベースの直後に staging が入る (/reader/staging/...)。
 // フィードの指定はタイトルではなくフィード ID (URL の SHA-256 先頭
 // 16桁の16進文字列) で行う。タイトル変更に左右されず安定するため。
@@ -30,6 +31,7 @@ export const ALL_SEGMENT = 'すべて';
 export const ADMIN_SEGMENT = 'admin';
 export const STAGING_SEGMENT = 'staging';
 export const UNREAD_SEGMENT = 'unread';
+const PLAYABLE_SEGMENT = 'playable';
 export const SETTINGS_SEGMENT = 'settings';
 export const SHARE_SEGMENT = 'share';
 
@@ -105,6 +107,9 @@ export function parseRoute(segments, feeds) {
   // '/reader/unread/<フィードID>' のように先頭に来た場合も同じ印
   // として読み、ジャンル無選択として扱う。
   const rest = list.slice();
+  // 単独の /playable は同名のジャンルとして残す。
+  const playable = rest.length > 1 && rest.at(-1) === PLAYABLE_SEGMENT;
+  if (playable) rest.pop();
   let unread = false;
   if (rest[rest.length - 1] === UNREAD_SEGMENT) {
     unread = true;
@@ -128,7 +133,8 @@ export function parseRoute(segments, feeds) {
     category: knownCategory(category) ? category : '',
     feedId:
       feedId && known && !known.some((f) => f.id === feedId) ? '' : feedId,
-    unread,
+    unread: !playable && unread,
+    ...(playable ? { playable } : {}),
   };
 }
 
@@ -155,10 +161,12 @@ export function buildRoutePath(route) {
   // 未読のみ表示は末尾の '/unread' で表す (管理画面には付けない)。
   // ジャンル・フィード無選択で未読のみのときは、印の置き場所として
   // 'すべて' を明示した形 (/reader/すべて/unread) を正規形にする。
-  const unread = route?.unread === true;
-  if (!category && !feedId && !unread) return `/${base.join('/')}/`;
+  const playable = route?.playable === true;
+  const unread = !playable && route?.unread === true;
+  if (!category && !feedId && !unread && !playable) return `/${base.join('/')}/`;
   const segments = [...base, encodeURIComponent(category || ALL_SEGMENT)];
   if (feedId) segments.push(feedId);
   if (unread) segments.push(UNREAD_SEGMENT);
+  if (playable) segments.push(PLAYABLE_SEGMENT);
   return `/${segments.join('/')}`;
 }
