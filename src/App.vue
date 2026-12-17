@@ -366,7 +366,10 @@ const isYouTubeArticle = (a) => youtubeFeedIds.value.has(a.feedId);
 // 再生ボタンを出す (＝キューに入れる) 記事か。YouTube 記事は
 // スター付きのものだけ、それ以外は音声URLの有無で決まる。
 const canPlay = (a) => isPlayableArticle(a, youtubeFeedIds.value);
-const visible = computed(() => visibleArticles(state.value, stickyReadIds.value));
+const visible = computed(() => {
+  const articles = visibleArticles(state.value, stickyReadIds.value);
+  return state.value.filter === 'playable' ? articles.filter(canPlay) : articles;
+});
 const displayArticles = computed(() => visible.value.slice(0, displayLimit.value));
 const unreadTotalCount = computed(() =>
   state.value.feeds.reduce((n, f) => n + (f.unreadCount || 0), 0)
@@ -529,7 +532,7 @@ function applyRoute(route) {
   }
   // URL が指す選択へ移る (絞り込みの再適用) なら、未読表示中に
   // 残していた既読カードは畳む。同じ選択のままなら保持する。
-  const nextFilter = route.unread ? 'unread' : 'all';
+  const nextFilter = route.playable ? 'playable' : route.unread ? 'unread' : 'all';
   if (
     state.value.category !== route.category
     || state.value.feedId !== route.feedId
@@ -623,7 +626,8 @@ function routePathForState() {
     tab: view.value === 'feeds' ? adminTab.value : 'feeds',
     category: view.value === 'feeds' ? adminCategory.value : state.value.category,
     feedId: view.value === 'feeds' ? '' : state.value.feedId,
-    unread: view.value === 'feeds' ? false : state.value.filter === 'unread',
+    unread: view.value === 'timeline' && state.value.filter === 'unread',
+    playable: view.value === 'timeline' && state.value.filter === 'playable',
   });
 }
 
@@ -662,6 +666,7 @@ onUnmounted(() => window.removeEventListener('popstate', onPopState));
 const FILTERS = [
   { key: 'all', label: 'すべて' },
   { key: 'unread', label: '未読' },
+  { key: 'playable', label: '再生可能' },
 ];
 
 /* ---- ローカル (IndexedDB) が表示の正本 ---- */
@@ -3828,7 +3833,9 @@ onMounted(async () => {
             <p>未読はありません。</p>
             <button class="ghost" type="button" data-testid="show-all-articles" @click="setFilter('all')">すべて表示する</button>
           </div>
-          <p v-else-if="displayArticles.length === 0" class="panel empty-note">記事がありません。</p>
+          <p v-else-if="displayArticles.length === 0" class="panel empty-note">
+            {{ state.filter === 'playable' ? '再生可能な記事はありません。' : '記事がありません。' }}
+          </p>
           <article
             v-for="a in displayArticles"
             :key="a.id"
@@ -3940,18 +3947,19 @@ onMounted(async () => {
           </div>
           <template v-else>
             <button
-              v-if="isOwner"
+              v-if="isOwner && state.filter !== 'playable'"
               class="primary mark-all-btn"
               type="button"
               :disabled="scopedUnreadCount === 0"
               @click="askMarkAllRead"
             >すべて既読</button>
-            <div class="view-tabs" role="tablist" aria-label="表示切替">
+            <div class="view-tabs" role="group" aria-label="表示切替">
               <button
                 v-for="f in FILTERS"
                 :key="f.key"
                 type="button"
                 :class="{ active: state.filter === f.key }"
+                :aria-pressed="state.filter === f.key"
                 @click="setFilter(f.key)"
               >{{ f.label }}</button>
             </div>
@@ -4418,4 +4426,9 @@ onMounted(async () => {
 
 <style scoped>
 .share-link-panel button.ghost { border-radius: 999px; }
+
+@media (max-width: 400px) {
+  .bottom-bar .mark-all-btn { padding-inline: 8px; }
+  .bottom-bar .view-tabs button { padding-inline: 6px; }
+}
 </style>
