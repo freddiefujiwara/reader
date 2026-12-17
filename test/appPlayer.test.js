@@ -402,9 +402,9 @@ describe('フィルタのトグル選択 (「すべて」廃止)', () => {
     expect(chips.length).toBeGreaterThan(0);
     expect(chips.some((b) => b.textContent.trim() === 'すべて')).toBe(false);
     expect(chips.some((b) => b.classList.contains('active'))).toBe(false);
-    // 既読状態の切替 (すべて／未読) は対象外で、従来どおり残る。
+    // チップとは別に一覧の表示切替がある。
     const tabs = [...el.querySelectorAll('.view-tabs button')].map((b) => b.textContent.trim());
-    expect(tabs).toEqual(['すべて', '未読']);
+    expect(tabs).toEqual(['すべて', '未読', '再生可能']);
     expect(errors).toEqual([]);
   });
 

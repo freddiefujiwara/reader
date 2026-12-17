@@ -413,3 +413,45 @@ describe('/unread (未読のみ表示) のパーマリンク', () => {
     await settleApp();
   });
 });
+
+describe('再生可能な記事の絞り込み', () => {
+  const endpoint = `/reader/${enc('すべて')}/playable`;
+  const articles = () => MIXED_ARTICLES().map((a) => a.id === 'art-a'
+    ? { ...a, audio_url: 'https://example.com/audio.mp3' }
+    : a);
+
+  it('再生ボタンのある記事だけを表示し、カテゴリで絞れて、すべてに戻せる', async () => {
+    await seedAndMountArticles('/reader/', articles());
+    await flushUntil(() => articleTitles().length === 3);
+    const playable = findButton(el.querySelector('.view-tabs'), '再生可能');
+    playable.click();
+    await flushUntil(() => path() === endpoint);
+    expect(playable.getAttribute('aria-pressed')).toBe('true');
+    expect(articleTitles()).toEqual(['記事A']); // 既読でも再生ボタンがあれば表示する。
+    expect(el.querySelectorAll('.article-card .play-btn')).toHaveLength(1);
+    expect(el.querySelector('.mark-all-btn')).toBeNull();
+
+    findButton(el.querySelector('.category-chips'), 'private').click();
+    await flushUntil(() => path() === '/reader/private/playable');
+    expect(articleTitles()).toEqual([]);
+    expect(el.querySelector('.empty-note').textContent.trim()).toBe('再生可能な記事はありません。');
+
+    findButton(el.querySelector('.view-tabs'), 'すべて').click();
+    await flushUntil(() => path() === '/reader/private');
+    expect(articleTitles()).toEqual(['記事B']);
+    expect(playable.getAttribute('aria-pressed')).toBe('false');
+    expect(errors).toEqual([]);
+  });
+
+  it('パーマリンクとブラウザの履歴から表示を復元する', async () => {
+    await seedAndMountArticles(endpoint, articles());
+    await flushUntil(() => articleTitles().length === 1);
+    expect(activeFilterText()).toEqual(['再生可能']);
+    expect(path()).toBe(endpoint);
+    window.history.pushState(null, '', '/reader/');
+    window.dispatchEvent(new window.PopStateEvent('popstate'));
+    await flushUntil(() => articleTitles().length === 3);
+    expect(activeFilterText()).toEqual(['すべて']);
+    expect(errors).toEqual([]);
+  });
+});
