@@ -302,4 +302,40 @@ describe('すべて既読の確認とスコープ', () => {
     expect(findButton(el, 'すべて既読').disabled).toBe(false);
     expect(errors).toEqual([]);
   });
+  it('再生可能タブでもボタンが出て、再生可能な未読だけが既読化される', async () => {
+    await saveLocalFeeds([{ ...FEED_A }, { ...FEED_B }]);
+    await putLocalArticles([
+      { ...rec('art-a1', FEED_A.id, '記事A1', '2026-11-15T00:00:00.000Z'), audio_url: 'https://example.com/a.mp3', starred: true },
+      rec('art-a2', FEED_A.id, '記事A2', '2026-11-14T00:00:00.000Z'),
+      rec('art-b', FEED_B.id, '記事B', '2026-11-13T00:00:00.000Z'),
+    ]);
+    el = document.createElement('div');
+    document.body.appendChild(el);
+    app = createApp(App);
+    app.config.errorHandler = (err) => { errors.push(err); };
+    app.mount(el);
+    await flushUntil(() => articleTitles().length === 3);
+    await settleApp();
+
+    findButton(el, '再生可能').click();
+    await flushRound();
+    expect(articleTitles()).toEqual(['記事A1']);
+    const btn = findButton(el, 'すべて既読');
+    expect(btn).toBeTruthy();
+    expect(btn.disabled).toBe(false);
+
+    const unreadBefore = headerUnread();
+    btn.click();
+    await flushUntil(() => headerUnread() === unreadBefore - 1);
+    // 再生可能な未読だけ既読化され、再生できない未読は残る。
+    const flags = await readFlags();
+    expect([flags['art-a1'], flags['art-a2'], flags['art-b']]).toEqual([true, false, false]);
+    // カードは残り、再生ボタンもそのまま (再生・スターに影響しない)。
+    expect(articleTitles()).toEqual(['記事A1']);
+    expect(el.querySelectorAll('.article-card .play-btn')).toHaveLength(1);
+    // 再生可能な未読が無くなったのでボタンは押せない。
+    expect(findButton(el, 'すべて既読').disabled).toBe(true);
+    expect(errors).toEqual([]);
+  });
+
 });

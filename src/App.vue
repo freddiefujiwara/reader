@@ -374,11 +374,22 @@ const displayArticles = computed(() => visible.value.slice(0, displayLimit.value
 const unreadTotalCount = computed(() =>
   state.value.feeds.reduce((n, f) => n + (f.unreadCount || 0), 0)
 );
+// 「すべて既読」の対象を絞る条件。再生可能タブでは表示中の再生可能な
+// 記事だけを対象にし、再生できない未読は残す (他タブでも対象は表示
+// 範囲内の未読なので、タブごとの見た目と対象を揃える)。
+const markAllArticleFilter = computed(() =>
+  state.value.filter === 'playable' ? canPlay : null
+);
 // 「すべて既読」の対象件数 (現在のスコープ = 選択中のフィード／
-// カテゴリ内の未読)。ボタンの非活性判定、確認を出すかの判定、
-// 確認文言の件数に使う。
+// カテゴリ内の未読。再生可能タブでは再生可能なものだけ)。ボタンの
+// 非活性判定、確認を出すかの判定、確認文言の件数に使う。
 const scopedUnreadCount = computed(() =>
-  markAllReadTargets(state.value, state.value.feedId, state.value.category).length
+  markAllReadTargets(
+    state.value,
+    state.value.feedId,
+    state.value.category,
+    markAllArticleFilter.value
+  ).length
 );
 const chipFeeds = computed(() => visibleFeedChips(state.value));
 const categoryList = computed(() => feedCategories(state.value.feeds));
@@ -1218,15 +1229,26 @@ async function onMarkAllRead() {
   if (!isOwner.value) return;
   markAllConfirm.value = false;
   // v1 と同じ範囲 (フィード指定が優先、次にカテゴリ、無ければ全体)。
-  const targetIds = markAllReadTargets(state.value, state.value.feedId, state.value.category)
-    .map((a) => a.id);
+  // 再生可能タブでは再生可能な未読だけに絞る (既読化だけなので再生や
+  // スターには影響しない)。
+  const targetIds = markAllReadTargets(
+    state.value,
+    state.value.feedId,
+    state.value.category,
+    markAllArticleFilter.value
+  ).map((a) => a.id);
   // 未読のみ表示では、すべて既読でもカードはその場で消さずに残す
   // (applyRead と同じ保持集合へ対象をまとめて入れる)。
   if (state.value.filter === 'unread') keepStickyReadIds(targetIds);
   // 実行中の背景更新の読み直しに巻き戻されないよう、先に控える
   // (reloadLocal が読み直した一覧へ重ね直す)。
   targetIds.forEach((id) => { pendingReadMarks.set(id, true); });
-  state.value = markAllReadInList(state.value, state.value.feedId, state.value.category);
+  state.value = markAllReadInList(
+    state.value,
+    state.value.feedId,
+    state.value.category,
+    markAllArticleFilter.value
+  );
   try {
     await markLocalArticlesRead(targetIds, new Date().toISOString());
     // 書けたら、既読同期を少し遅らせて予約する (applyRead と同じ)。
@@ -3947,7 +3969,7 @@ onMounted(async () => {
           </div>
           <template v-else>
             <button
-              v-if="isOwner && state.filter !== 'playable'"
+              v-if="isOwner"
               class="primary mark-all-btn"
               type="button"
               :disabled="scopedUnreadCount === 0"

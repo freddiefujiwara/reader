@@ -263,6 +263,16 @@ describe('markAllReadTargets', () => {
     };
     expect(markAllReadTargets(s, 'b', '楽天').map((a) => a.id)).toEqual(['2']);
   });
+  it('articleFilter を渡すと条件に合う未読だけが対象になり未読数もその分だけ減る', () => {
+    const s = baseState();
+    s.articles = s.articles.map((a) => ({ ...a, audioUrl: a.id === '1' ? 'x' : '' }));
+    const playable = (a) => !!a.audioUrl;
+    expect(markAllReadTargets(s, '', '', playable).map((a) => a.id)).toEqual(['1']);
+    const next = markAllReadInList(s, '', '', playable);
+    expect(next.articles.map((a) => a.isRead)).toEqual([true, true, false]);
+    expect(next.feeds.find((f) => f.id === 'nhk').unreadCount).toBe(1);
+    expect(next.feeds.find((f) => f.id === 'zenn').unreadCount).toBe(1);
+  });
   it('すべて既読なら空を返す', () => {
     const s = baseState();
     s.articles = s.articles.map((a) => ({ ...a, isRead: true }));
