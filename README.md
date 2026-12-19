@@ -16,6 +16,18 @@ This is the Vue 3 and Vite web app for the RSS reader at `/reader`. It lets you 
 - Sign in with Google. reader-gas checks the ID token and creates a session. Only the server checks which accounts are allowed.
 - A temporary access link (`#share=<トークン>`) gives you a read-only session. The app removes the token from the URL as soon as it has exchanged it. Read-only users do not see controls for marking articles as read.
 
+## WebMCP tools
+
+The app registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, so an AI agent in the browser can read your feeds without clicking through the screen. The tools read only what the app has already loaded. They do not call the server, and they cannot mark articles as read, star articles or change feeds.
+
+| Tool | Returns |
+| --- | --- |
+| `list_feeds` | Followed feeds with category and unread count (optional `category` filter) |
+| `list_articles` | Articles, newest first, with short summaries. Filters: `feed_id`, `category`, `unread_only`, `starred_only`, `query`, `limit` (default 20, max 100) |
+| `get_article` | One article by `id`, with its full text (trimmed to about 4,000 characters) |
+
+The code is in `src/lib/webmcp.js` (shared helper) and `src/lib/webmcpTools.js`. WebMCP is a Chrome origin trial. It works when the WebMCP flag is on in Chrome or after an origin-trial token is added. Other browsers ignore it.
+
 ## API URL
 
 At build time, CI replaces `"<API>"` in `src/config.js` with the GitHub secret `API`, which holds the reader-gas /exec URL. This is the same setup as the other apps. If the placeholder is not replaced, `API_URL` is empty and the app shows a setup message.
