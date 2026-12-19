@@ -44,7 +44,8 @@ describe('reader WebMCP tools', () => {
     const all = await t.list_feeds.execute({});
     expect(all.total).toBe(2);
     expect(all.unread_total).toBe(3);
-    expect(all.feeds[1]).toEqual({ id: 'f2', title: 'https://b.example/rss', category: 'podcast', unread_count: 1 });
+    // タイトルが無いフィードは画面と同じくホスト名 (URL そのものは返さない)。
+    expect(all.feeds[1]).toEqual({ id: 'f2', title: 'b.example', category: 'podcast', unread_count: 1 });
     const news = await t.list_feeds.execute({ category: 'news' });
     expect(news.feeds.map((f) => f.id)).toEqual(['f1']);
     expect((await t.list_feeds.execute()).total).toBe(2);
@@ -82,5 +83,28 @@ describe('reader WebMCP tools', () => {
     expect(a.content).toBe('Full text '.repeat(10).trim());
     expect(a.is_read).toBe(false);
     expect((await t.get_article.execute({ id: 'nope' })).error).toMatch(/No article/);
+  });
+
+  it('フィードの URL (認証情報・トークン入り) はどのツールからも返さない', async () => {
+    const secretFeeds = [
+      { id: 'p1', title: '', url: 'https://user:hunter2@private.example/rss?token=SECRET123', category: 'paid', unreadCount: 1 },
+      { id: 'p2', title: '  ', url: 'not a url ?token=SECRET123', category: 'paid', unreadCount: 0 },
+      { id: 'p3', title: 'Named', url: 'https://named.example/feed?key=SECRET123', category: 'paid', unreadCount: 0 },
+    ];
+    const secretArticles = [
+      // 記事側の feedTitle に URL が残っていても使わない。
+      { id: 's1', feedId: 'p1', feedTitle: 'https://user:hunter2@private.example/rss?token=SECRET123', title: 'Members only', link: 'https://private.example/posts/1', summary: 's', content: 'c' },
+      { id: 's2', feedId: 'gone', feedTitle: 'https://gone.example/rss?token=SECRET123', title: 'Orphan', link: 'https://gone.example/2' },
+      { id: 's3', feedId: 'p3', feedTitle: 'Named', title: 'Named post', link: 'https://named.example/3' },
+    ];
+    const t = tools({ signedIn: true, loading: false, feeds: secretFeeds, articles: secretArticles });
+    const listed = await t.list_feeds.execute({});
+    expect(listed.feeds.map((f) => f.title)).toEqual(['private.example', 'p2', 'Named']);
+    const arts = await t.list_articles.execute({});
+    expect(arts.articles.map((a) => a.feed_title)).toEqual(['private.example', 'gone', 'Named']);
+    const one = await t.get_article.execute({ id: 's1' });
+    expect(one.feed_title).toBe('private.example');
+    const everything = JSON.stringify([listed, arts, one, await t.get_article.execute({ id: 's2' })]);
+    expect(everything).not.toMatch(/SECRET123|hunter2|\/rss/);
   });
 });

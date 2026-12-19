@@ -2,6 +2,10 @@
 // 画面がすでに持っている一覧 (state.feeds / state.articles) をそのまま
 // 読むだけで、サーバーへの新しい通信や書き込みはしない。
 // 記事の本文は他人が書いたテキストなので untrustedContentHint を付ける。
+// フィードの URL は返さない (購読 URL にトークンや認証情報が入ることがある)。
+// フィード名は画面と同じ feedDisplayName (タイトル → ホスト名 → ID) を使う。
+
+import { feedDisplayName } from './listState.js';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
@@ -31,11 +35,18 @@ function unavailable(snapshot) {
   return null;
 }
 
-function articleSummary(a) {
+// 記事のフィード名。一覧にあるフィードなら画面と同じ表示名、
+// 無ければ (削除済みなど) フィード ID。記事側の値はそのまま信用しない。
+function feedNameOf(feeds, feedId) {
+  const feed = (feeds || []).find((f) => f && f.id === feedId);
+  return feed ? feedDisplayName(feed) : (typeof feedId === 'string' ? feedId : '');
+}
+
+function articleSummary(a, feeds) {
   return {
     id: a.id,
     feed_id: a.feedId,
-    feed_title: a.feedTitle || '',
+    feed_title: feedNameOf(feeds, a.feedId),
     title: trimText(a.title, 300),
     link: a.link || '',
     published_at: a.publishedAt || '',
@@ -69,7 +80,7 @@ export function buildReaderTools({ getSnapshot }) {
           .filter((f) => f && (!want || categoryOf(f) === want))
           .map((f) => ({
             id: f.id,
-            title: f.title || f.url || f.id,
+            title: feedDisplayName(f),
             category: categoryOf(f),
             unread_count: f.unreadCount || 0,
           }));
@@ -117,7 +128,7 @@ export function buildReaderTools({ getSnapshot }) {
         const limit = clampLimit(input.limit);
         return {
           total_matches: list.length,
-          articles: list.slice(0, limit).map(articleSummary),
+          articles: list.slice(0, limit).map((a) => articleSummary(a, feeds)),
         };
       },
     },
@@ -139,7 +150,7 @@ export function buildReaderTools({ getSnapshot }) {
         const article = (snap.articles || []).find((a) => a && a.id === input.id);
         if (!article) return { error: `No article with id "${input.id}".` };
         return {
-          ...articleSummary(article),
+          ...articleSummary(article, snap.feeds),
           author: article.author || '',
           summary: trimText(article.summary, CONTENT_CHARS),
           content: trimText(article.content, CONTENT_CHARS),

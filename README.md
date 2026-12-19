@@ -26,6 +26,8 @@ The app registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp
 | `list_articles` | Articles, newest first, with short summaries. Filters: `feed_id`, `category`, `unread_only`, `starred_only`, `query`, `limit` (default 20, max 100) |
 | `get_article` | One article by `id`, with its full text (trimmed to about 4,000 characters) |
 
+Feeds are named the same way as on the screen (title, else the feed's host name, else its id). Feed URLs are never returned, because a subscription URL can contain a token or password.
+
 The code is in `src/lib/webmcp.js` (shared helper) and `src/lib/webmcpTools.js`. WebMCP is a Chrome origin trial. It works when the WebMCP flag is on in Chrome or after an origin-trial token is added. Other browsers ignore it.
 
 ## API URL
