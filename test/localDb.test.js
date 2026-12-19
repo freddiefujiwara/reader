@@ -1,7 +1,8 @@
 import 'fake-indexeddb/auto';
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import {
   localDbName,
+  openLocalDb,
   closeLocalDb,
   saveLocalFeeds,
   loadLocalFeeds,
@@ -590,6 +591,52 @@ describe('DB 接続のクローズ (closeLocalDb)', () => {
   it('開いていない状態で閉じてもエラーにならない', () => {
     closeLocalDb();
     expect(() => closeLocalDb()).not.toThrow();
+  });
+
+  it('開くのに失敗した試行はキャッシュに残らず、次回開き直せる', async () => {
+    await saveLocalFeeds([
+      { id: 'zenn', title: 'Zenn', url: 'https://example.com/zenn' },
+    ]);
+    closeLocalDb();
+    const realOpen = indexedDB.open.bind(indexedDB);
+    let calls = 0;
+    const spy = vi.spyOn(indexedDB, 'open').mockImplementation((...args) => {
+      calls += 1;
+      if (calls > 1) return realOpen(...args);
+      const req = {};
+      queueMicrotask(() => req.onerror && req.onerror());
+      return req;
+    });
+    try {
+      await expect(openLocalDb()).rejects.toThrow('indexeddb_open_failed');
+      const loaded = await loadLocalFeeds();
+      expect(loaded.map((f) => f.id)).toEqual(['zenn']);
+      expect(calls).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('blocked で失敗した試行もキャッシュに残らず、次回開き直せる', async () => {
+    closeLocalDb();
+    const realOpen = indexedDB.open.bind(indexedDB);
+    let calls = 0;
+    const spy = vi.spyOn(indexedDB, 'open').mockImplementation((...args) => {
+      calls += 1;
+      if (calls > 1) return realOpen(...args);
+      const req = {};
+      queueMicrotask(() => req.onblocked && req.onblocked());
+      return req;
+    });
+    try {
+      await expect(openLocalDb()).rejects.toThrow('indexeddb_blocked');
+      await expect(loadLocalFeeds()).resolves.toEqual([
+        expect.objectContaining({ id: 'zenn' }),
+      ]);
+      expect(calls).toBe(2);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });
 

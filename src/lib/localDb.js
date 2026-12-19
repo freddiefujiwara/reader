@@ -753,10 +753,25 @@ export async function applyPulledReadStates(states, { full = false } = {}) {
 
 let dbPromise = null;
 let openDb = null;
+// closeLocalDb のたびに進める世代。閉じた後に遅れて開いた接続を
+// 現行の接続として採用しないためのもの。
+let dbGeneration = 0;
 
 export function openLocalDb(env) {
   if (!dbPromise) {
-    dbPromise = new Promise((resolve, reject) => {
+    const generation = dbGeneration;
+    let promise;
+    promise = new Promise((resolve, reject) => {
+      let settled = false;
+      const fail = (err) => {
+        // 失敗した試行をキャッシュに残すと、以後の呼び出しが
+        // すべて同じ失敗を返し続けて再試行できなくなる。
+        if (dbPromise === promise) dbPromise = null;
+        if (!settled) {
+          settled = true;
+          reject(err);
+        }
+      };
       const req = indexedDB.open(localDbName(env), 2);
       req.onupgradeneeded = () => {
         const db = req.result;
@@ -777,13 +792,29 @@ export function openLocalDb(env) {
         }
       };
       req.onsuccess = () => {
-        openDb = req.result;
+        const db = req.result;
+        if (settled || generation !== dbGeneration) {
+          // blocked で諦めた後・closeLocalDb の後に遅れて開いた
+          // 接続は、誰も使わないのでその場で閉じる。
+          try { db.close(); } catch { /* 既に閉じている */ }
+          fail(new Error('indexeddb_open_closed'));
+          return;
+        }
+        settled = true;
+        openDb = db;
         // 他のページが版を上げようとしたら、塞がずに接続を手放す。
         openDb.onversionchange = () => closeLocalDb();
+        // ブラウザ側で接続が閉じられたら、死んだ接続を
+        // キャッシュに残さず次回開き直す。
+        openDb.onclose = () => { if (openDb === db) closeLocalDb(); };
         resolve(openDb);
       };
-      req.onerror = () => reject(req.error || new Error('indexeddb_open_failed'));
+      req.onerror = () => fail(req.error || new Error('indexeddb_open_failed'));
+      // 他の接続が版上げを塞いでいる間は onsuccess が来ない。
+      // 待ち続けず失敗にして、呼び出し側が再試行できるようにする。
+      req.onblocked = () => fail(new Error('indexeddb_blocked'));
     });
+    dbPromise = promise;
   }
   return dbPromise;
 }
@@ -793,6 +824,7 @@ export function openLocalDb(env) {
 // まま凍結されると、次に開いたページの読み込みがその接続と
 // 競合して固まることがある。
 export function closeLocalDb() {
+  dbGeneration += 1;
   if (openDb) {
     try { openDb.close(); } catch { /* 既に閉じている */ }
     openDb = null;
