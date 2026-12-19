@@ -146,6 +146,7 @@ import { createReadSync } from './lib/readSync.js';
 import { fireAudioTriggerNow, requestAudioTriggers, setAudioTriggerConfig } from './lib/audioTrigger.js';
 import { registerWebMcpTools } from './lib/webmcp.js';
 import { buildReaderTools } from './lib/webmcpTools.js';
+import { buildReaderWriteTools } from './lib/webmcpWriteTools.js';
 
 // 画面に出す件数の初期値と「もっと見る」の増分 (v2 は全件ローカルにあるため、
 // サーバー取得ではなく表示ウィンドウを広げるだけ)。
@@ -353,17 +354,41 @@ watch(showAppSwitcher, (show) => {
 onMounted(setupAppSwitcher);
 
 // WebMCP: ブラウザ内の AI エージェントに、画面が持っている一覧を
-// 読み取り専用のツールとして渡す (非対応ブラウザでは何もしない)。
+// 読み取り専用のツールとして渡し、オーナーのログイン中は画面と同じ
+// 書き込みもツールとして渡す (非対応ブラウザでは何もしない)。
+// 書き込みツールの画面側の処理は下の webMcpScreen (関数宣言の
+// 巻き上げで、ここからも呼べる)。
 let webMcpController = null;
 onMounted(() => {
-  webMcpController = registerWebMcpTools(buildReaderTools({
-    getSnapshot: () => ({
-      signedIn: !!session.value,
-      loading: loading.value,
-      feeds: state.value.feeds,
-      articles: state.value.articles,
+  webMcpController = registerWebMcpTools([
+    ...buildReaderTools({
+      getSnapshot: () => ({
+        signedIn: !!session.value,
+        loading: loading.value,
+        feeds: state.value.feeds,
+        articles: state.value.articles,
+      }),
     }),
-  }));
+    ...buildReaderWriteTools({
+      getSession: () => session.value,
+      loadStoredSession: () => loadSession(),
+      now: () => Date.now(),
+      getSnapshot: () => ({ loading: loading.value, feeds: state.value.feeds, articles: state.value.articles }),
+      getStarSettings: () => starSettings.value,
+      // 呼ぶときに参照する (api.js の関数をそのまま使う)。
+      api: {
+        listFeeds: (token) => listFeeds(token),
+        saveFeed: (token, feed) => saveFeed(token, feed),
+        deleteFeed: (token, feedId) => deleteFeed(token, feedId),
+        reorderFeeds: (token, ids) => reorderFeeds(token, ids),
+        setStarSettings: (token, settings) => setStarSettings(token, settings),
+        revokeShareLink: (token) => revokeShareLink(token),
+      },
+      fetchFeedXml: (url) => fetchFeedXml(url),
+      screen: webMcpScreen(),
+      onUnauthorized: (e) => expireIfUnauthorized(e),
+    }),
+  ]);
 });
 onUnmounted(() => {
   if (webMcpController) webMcpController.abort();
@@ -1150,8 +1175,9 @@ async function goUnreadAll() {
 
 // 既読の付け外し。まずローカルへ書き、変更は outbox 経由で既読同期
 // の対象にする (送信は背景で行い、操作はブロックしない)。
+// ローカルへ書けたかを返す (WebMCP ツールが結果に使う)。
 async function applyRead(article, isRead) {
-  if (!isOwner.value) return;
+  if (!isOwner.value) return false;
   // 未読のみ表示の間に未読→既読へ遷移したら、そのカードは一覧に
   // 残す (薄い既読表示になるだけ)。未読へ戻したら保持から外す
   // (未読なのでどのみち表示される)。
@@ -1175,11 +1201,13 @@ async function applyRead(article, isRead) {
     // 書けたら、既読同期を少し遅らせて予約する (連続操作は1回に
     // まとまる)。
     readSync.schedule();
+    return true;
   } catch (e) {
     // 書けなかった変更は控えからも落とす (次の読み直しで DB の
     // 中身どおりに戻る。従来の失敗時の振る舞いと同じ)。
     pendingReadMarks.delete(article.id);
     listError.value = `保存できませんでした（${e.message}）。`;
+    return false;
   }
 }
 
@@ -1204,11 +1232,16 @@ function onOpenArticle(article) {
 // 画面・ローカルとも元の状態へ戻す。付けた場合は手動の印 'on'、
 // 外した場合は 'off' が star_state に残る (実効スター starred は
 // 次回の list 同期でもサーバー側の値に揃う)。
-async function applyStar(article, on) {
-  if (!isOwner.value || !session.value) return;
+//
+// isCurrent (WebMCP ツールから) を渡すと、set_star を送る直前と
+// 戻った後にセッションが変わっていないかを確かめ、変わっていたら
+// 送らずに (または結果を使わずに) 'session_changed' を返す。
+// 戻り値: 'ok' | 'failed' | 'session_changed' | 'expired'。
+async function applyStar(article, on, { isCurrent } = {}) {
+  if (!isOwner.value || !session.value) return 'failed';
   const prev = { starred: !!article.starred, starState: article.starState || '' };
   const next = { starred: !!on, starState: on ? 'on' : 'off' };
-  if (prev.starred === next.starred && prev.starState === next.starState) return;
+  if (prev.starred === next.starred && prev.starState === next.starState) return 'ok';
   // 実行中の背景更新の読み直し・スター同期に巻き戻されないよう、
   // 先に控える (reloadLocal が読み直した一覧へ重ね直す)。
   pendingStarMarks.set(article.id, next);
@@ -1221,14 +1254,21 @@ async function applyStar(article, on) {
   } catch (e) {
     pendingStarMarks.delete(article.id);
     listError.value = `保存できませんでした（${e.message}）。`;
-    return;
+    return 'failed';
   }
   let starSaved = false;
+  let changed = false;
   try {
+    if (isCurrent && !isCurrent()) {
+      changed = true;
+      throw new Error('session_changed');
+    }
     await setStar(session.value.token, article.id, next.starred);
     starSaved = true;
   } catch (e) {
-    if (expireIfUnauthorized(e)) return;
+    // 失敗の応答を待つ間に変わった場合も、新しいセッションを失効扱いにしない。
+    if (isCurrent && !isCurrent()) changed = true;
+    if (!changed && expireIfUnauthorized(e)) return 'expired';
     // サーバーへ届かなかったので、画面・ローカルとも元へ戻す。
     pendingStarMarks.delete(article.id);
     state.value = {
@@ -1241,12 +1281,17 @@ async function applyStar(article, on) {
       // ローカルへ戻せなくても、次回のスター同期でサーバーの
       // 状態 (＝元の状態) に揃い直す。
     }
+    if (changed) return 'session_changed';
     listError.value = `スターを保存できませんでした（${e.message}）。`;
+    return 'failed';
   }
+  // 保存中にセッションが変わった (ツールから) なら、その後の依頼はしない。
+  if (isCurrent && !isCurrent()) return 'session_changed';
   // サーバーへ保存できてスターを付けた場合は、音声抽出をその場で
   // ze へ依頼する (旧: set_star のサーバー側の即時依頼)。失敗しても
   // スター付け自体は成功として扱う (fire-and-forget)。
   if (starSaved && next.starred) void fireAudioTriggerNow(article);
+  return 'ok';
 }
 
 // 「すべて既読」の確認表示。誤タップで大量に既読化しないよう、
@@ -1282,11 +1327,18 @@ async function onMarkAllRead() {
   // v1 と同じ範囲 (フィード指定が優先、次にカテゴリ、無ければ全体)。
   // 再生可能タブでは再生可能な未読だけに絞る (既読化だけなので再生や
   // スターには影響しない)。
+  await markAllReadIn(state.value.feedId, state.value.category, markAllArticleFilter.value);
+}
+
+// 指定範囲の未読をすべて既読にする本体 (画面の「すべて既読」と
+// WebMCP ツールで共通)。ローカルへ書けたかを返す。
+async function markAllReadIn(feedId, category, articleFilter) {
+  if (!isOwner.value) return false;
   const targetIds = markAllReadTargets(
     state.value,
-    state.value.feedId,
-    state.value.category,
-    markAllArticleFilter.value
+    feedId,
+    category,
+    articleFilter
   ).map((a) => a.id);
   // 未読のみ表示では、すべて既読でもカードはその場で消さずに残す
   // (applyRead と同じ保持集合へ対象をまとめて入れる)。
@@ -1296,18 +1348,20 @@ async function onMarkAllRead() {
   targetIds.forEach((id) => { pendingReadMarks.set(id, true); });
   state.value = markAllReadInList(
     state.value,
-    state.value.feedId,
-    state.value.category,
-    markAllArticleFilter.value
+    feedId,
+    category,
+    articleFilter
   );
   try {
     await markLocalArticlesRead(targetIds, new Date().toISOString());
     // 書けたら、既読同期を少し遅らせて予約する (applyRead と同じ)。
     readSync.schedule();
+    return true;
   } catch (e) {
     // 書けなかった変更は控えからも落とす (applyRead と同じ)。
     targetIds.forEach((id) => { pendingReadMarks.delete(id); });
     listError.value = `保存できませんでした（${e.message}）。`;
+    return false;
   }
 }
 
@@ -3370,6 +3424,50 @@ function removeFeedFromAdminList(feed) {
   adminFeedsDirty = true;
   mgmtFeeds.value = mgmtFeeds.value.filter((f) => f.id !== feed.id);
   confirmDeleteId.value = '';
+}
+
+// WebMCP の書き込みツールが使う画面側の処理。どれもツールが
+// セッションを確かめた直後に呼ぶ。保存後の反映は画面の操作と同じ
+// やり方で行い、入力中のフォームには触らない。
+function webMcpScreen() {
+  return {
+    setRead: (article, isRead) => applyRead(article, isRead),
+    canStar: (article) => isOwner.value && isYouTubeArticle(article),
+    setStar: (article, on, opts) => applyStar(article, on, opts),
+    unreadInScope: ({ feedId, category }) => markAllReadTargets(state.value, feedId, category, null).length,
+    markAllRead: ({ feedId, category }) => markAllReadIn(feedId, category, null),
+    feedsChanged: ({ saved, deletedId } = {}) => {
+      if (deletedId) {
+        mgmtFeeds.value = mgmtFeeds.value.filter((f) => f.id !== deletedId);
+        if (confirmDeleteId.value === deletedId) confirmDeleteId.value = '';
+      }
+      if (saved && saved.id) void reflectSavedFeedToTimeline(saved).catch(() => {});
+      if (view.value === 'feeds') {
+        // 管理画面を開いているなら、保存後の画面と同じく一覧を取り直し、
+        // タイムラインへ戻るときの追随更新の目印を立てる。
+        adminFeedsDirty = true;
+        void loadFeeds();
+      } else {
+        // タイムラインなら、管理から戻ったときと同じく背景更新で揃える。
+        refreshInBackground();
+      }
+    },
+    starSettingsSaved: (saved) => {
+      // 全体設定フォームを編集中なら、その入力は消さない。
+      const editing = view.value === 'feeds' && starSettingsDirty.value;
+      starSettings.value = saved;
+      if (!editing) starSettingsForm.value = { ...saved };
+      starSettingsError.value = '';
+      refreshInBackground();
+    },
+    shareRevoked: () => {
+      shareStatus.value = { active: false, expiresAt: null };
+      shareUrl.value = '';
+      shareCopied.value = false;
+      shareCopyError.value = false;
+      if (shareConfirm.value === 'revoke') shareConfirm.value = '';
+    },
+  };
 }
 
 async function onDeleteFeed(feed) {

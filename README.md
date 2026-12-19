@@ -18,7 +18,9 @@ This is the Vue 3 and Vite web app for the RSS reader at `/reader`. It lets you 
 
 ## WebMCP tools
 
-The app registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, so an AI agent in the browser can read your feeds without clicking through the screen. The tools read only what the app has already loaded. They do not call the server, and they cannot mark articles as read, star articles or change feeds.
+The app registers [WebMCP](https://developer.chrome.com/docs/ai/webmcp) tools, so an AI agent in the browser can read and update your feeds without clicking through the screen.
+
+Read tools (read-only). They read only what the app has already loaded and do not call the server.
 
 | Tool | Returns |
 | --- | --- |
@@ -26,9 +28,25 @@ The app registers read-only [WebMCP](https://developer.chrome.com/docs/ai/webmcp
 | `list_articles` | Articles, newest first, with short summaries. Filters: `feed_id`, `category`, `unread_only`, `starred_only`, `query`, `limit` (default 20, max 100) |
 | `get_article` | One article by `id`, with its full text (trimmed to about 4,000 characters) |
 
-Feeds are named the same way as on the screen (title, else the feed's host name, else its id). Feed URLs are never returned, because a subscription URL can contain a token or password.
+Write tools. They do what the screen does, with the same API calls and the same local updates, and only while the owner is signed in with Google. A read-only share link cannot write, as on the screen.
 
-The code is in `src/lib/webmcp.js` (shared helper) and `src/lib/webmcpTools.js`. WebMCP is a Chrome origin trial. It works when the WebMCP flag is on in Chrome or after an origin-trial token is added. Other browsers ignore it.
+| Tool | Does |
+| --- | --- |
+| `mark_article_read` | Marks one article read (or unread with `read: false`), like the read button |
+| `mark_all_read` | Marks all unread articles read: everything, one `feed_id` or one `category`. Needs `confirm: true` for 100 or more, like the screen's confirmation |
+| `star_article` | Stars or unstars a YouTube article (`set_star`). Starring also asks the home server to extract the audio, like the star button |
+| `add_feed` | Adds a feed by `url` (and optional `category`), taking the title from the feed like the add form |
+| `update_feed` | Changes a feed's title, category, order and star / past-article / cleanup settings |
+| `delete_feed` | Deletes a feed and its articles. Cannot be undone; needs `confirm: true`. YouTube channel feeds are not deleted here |
+| `move_feed` | Moves a feed to a `position` in the feed order |
+| `update_star_settings` | Changes the global star rule (`mode`, `count`, `min_sec`) |
+| `revoke_share_link` | Turns off the current share link. Cannot be undone; needs `confirm: true` |
+
+Before every request, and again after it returns, a write tool checks that the page is still signed in with the same session, that it matches the session saved on this device and that it has not expired. Otherwise it stops with `{ "error": "..." }` and nothing is shown on the screen. Issuing a share link is not a tool, because it would hand the agent a sign-in link.
+
+Feeds are named the same way as on the screen (title, else the feed's host name, else its id). Feed URLs, session tokens and share links are never returned, because a subscription URL can contain a token or password.
+
+The code is in `src/lib/webmcp.js` (shared helper), `src/lib/webmcpTools.js` (read tools) and `src/lib/webmcpWriteTools.js` (write tools). WebMCP is a Chrome origin trial. It works when the WebMCP flag is on in Chrome or after an origin-trial token is added. Other browsers ignore it.
 
 ## API URL
 
