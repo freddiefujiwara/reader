@@ -144,6 +144,8 @@ import { clearPlayerMediaSession, setPlayerMediaSession } from './lib/mediaSessi
 import { createEventQueue, createListenTracker } from './lib/eventLog.js';
 import { createReadSync } from './lib/readSync.js';
 import { fireAudioTriggerNow, requestAudioTriggers, setAudioTriggerConfig } from './lib/audioTrigger.js';
+import { registerWebMcpTools } from './lib/webmcp.js';
+import { buildReaderTools } from './lib/webmcpTools.js';
 
 // 画面に出す件数の初期値と「もっと見る」の増分 (v2 は全件ローカルにあるため、
 // サーバー取得ではなく表示ウィンドウを広げるだけ)。
@@ -349,6 +351,23 @@ watch(showAppSwitcher, (show) => {
   }
 });
 onMounted(setupAppSwitcher);
+
+// WebMCP: ブラウザ内の AI エージェントに、画面が持っている一覧を
+// 読み取り専用のツールとして渡す (非対応ブラウザでは何もしない)。
+let webMcpController = null;
+onMounted(() => {
+  webMcpController = registerWebMcpTools(buildReaderTools({
+    getSnapshot: () => ({
+      signedIn: !!session.value,
+      loading: loading.value,
+      feeds: state.value.feeds,
+      articles: state.value.articles,
+    }),
+  }));
+});
+onUnmounted(() => {
+  if (webMcpController) webMcpController.abort();
+});
 onUnmounted(() => {
   if (disposeAppSwitcher) disposeAppSwitcher();
 });
