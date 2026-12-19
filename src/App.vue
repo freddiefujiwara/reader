@@ -105,7 +105,7 @@ import { normalizeFeedIds } from './lib/feedHash.js';
 import { buildRoutePath, parseRoute, routeSegmentsFromPathname } from './lib/route.js';
 import { fetchAllFeeds, fetchFeedXml, fetchOneFeed } from './lib/feedFetch.js';
 import { applyFetchOutcome, fetchPlanForRecord } from './lib/fetchMode.js';
-import { withTimeout } from './lib/retry.js';
+import { withTimeout, withTimeoutRetry } from './lib/retry.js';
 import { createScrollRestorer } from './lib/scrollRestore.js';
 import { formatPublishedAt } from './lib/format.js';
 import { useArticleSummaries, useFeedChipsLayout } from './lib/useTimelineLayout.js';
@@ -699,11 +699,19 @@ const pendingReadMarks = new Map();
 const pendingStarMarks = new Map();
 
 // DB の中身を state へ読み直す。未読数はローカルの記事から数える。
+// タイムアウトで捨てた読み直しが裏で遅れて終わっても、新しい
+// 読み直しの結果を古いスナップショットで上書きしないよう、
+// 最後に始めた読み直しだけが state へ反映する。
+let reloadLocalSeq = 0;
+
 async function reloadLocal() {
+  const seq = ++reloadLocalSeq;
   // 旧レコードの再生位置へ保存時刻を刻んでから読む (移行の猶予)。
   // 対象が無ければ何も書き込まないため、読み直しのたびに呼んでよい。
   await stampLegacyLocalArticlePlayPos();
+  if (seq !== reloadLocalSeq) return;
   const [feeds, records] = await Promise.all([loadLocalFeeds(), loadLocalArticles()]);
+  if (seq !== reloadLocalSeq) return;
   const titles = {};
   feeds.forEach((f) => { titles[f.id] = feedDisplayName(f); });
   const loaded = sortArticlesDesc(records.map((r) => articleRecordToView(r, titles[r.feed_id])));
@@ -1006,8 +1014,12 @@ async function initTimeline() {
   loading.value = true;
   try {
     // ローカル読み直しが固まると (DB 接続の競合など) 読み込み表示の
-    // まま止まるため、上限時間を設ける。読み直し自体は裏で続く。
-    await withTimeout(reloadLocal(), BOOT_LOCAL_TIMEOUT_MS);
+    // まま止まるため、上限時間を設ける。タイムアウトしたら接続を
+    // 閉じて開き直し、1回だけ自動で読み直す (捨てた試行が裏で
+    // 終わっても、reloadLocal の世代判定で上書きはしない)。
+    await withTimeoutRetry(() => reloadLocal(), BOOT_LOCAL_TIMEOUT_MS, {
+      beforeRetry: closeLocalDb,
+    });
   } catch (e) {
     listError.value = `ローカルデータを読み込めませんでした（${e.message}）。`;
   }
@@ -1024,6 +1036,26 @@ async function initTimeline() {
   // 一覧が出揃った時点で要約の省略を測り直す (起動直後の測定は
   // レイアウト確定前で空振りすることがあるため)。
   scheduleMeasureSummaries();
+}
+
+// エラー画面の「再試行」。背景更新 (refreshInBackground) は
+// 実行中だと同じ Promise を返すだけで何も起きず、ローカル読み込み
+// 自体が固まっている場合はその背景更新も DB 待ちで止まっている。
+// そこで接続を閉じて開き直し、まずローカルを読み直して表示を
+// 戻してから、背景更新を改めて走らせる。
+async function onRetryListLoad() {
+  closeLocalDb();
+  listError.value = '';
+  loading.value = true;
+  try {
+    await withTimeout(reloadLocal(), BOOT_LOCAL_TIMEOUT_MS);
+  } catch (e) {
+    listError.value = `ローカルデータを読み込めませんでした（${e.message}）。`;
+    loading.value = false;
+    return;
+  }
+  loading.value = false;
+  refreshInBackground();
 }
 
 async function onManualRefresh() {
@@ -3844,7 +3876,7 @@ onMounted(async () => {
         </div>
 
         <p v-if="listError" class="panel center error">{{ listError }}
-          <button class="ghost" type="button" @click="refreshInBackground()">再試行</button>
+          <button class="ghost" type="button" @click="onRetryListLoad">再試行</button>
         </p>
         <p v-else-if="loading" class="panel center"><span class="spinner"></span>読み込み中…</p>
         <template v-else>
