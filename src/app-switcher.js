@@ -28,6 +28,9 @@ export const APP_LINKS = [
   { name: 'AI', path: '/ai/', icon: 'icon-192.png', initial: '智' },
   { name: 'Gmail', path: '/gmail/', icon: 'icon-192.png', initial: '郵' },
   { name: 'タスク', path: '/tasks/', icon: 'icon-192.png', initial: '務' },
+  // 在席確認 (presence)。icon-192.png が無いため頭文字タイルに落ちる。
+  // マジックリンクはサーバーがオーナーにだけ overrides で配る。
+  { name: '在席', path: '/presence/', icon: 'icon-192.png', initial: '席' },
 ];
 
 export function shouldShowAppSwitcher(session) {
@@ -41,7 +44,8 @@ export function isCurrentApp(pathname, appPath) {
 }
 
 // overrides: サーバーがオーナーセッションにだけ配るリンク上書き
-// ({ 'portfolio-treemap': 'https://...' })。状態埋め込み URL など
+// ({ 'portfolio-treemap': 'https://...', presence: 'https://...' })。
+// 状態埋め込み URL やマジックリンクなど
 // 公開リポジトリへ入れないリンク用で、受け取った側はメモリ保持のみ。
 // キーはパスのスラッシュを除いたもの。https の値だけを通す。
 export function appLinksFor({ staging = false, currentPath = '', overrides = null } = {}) {

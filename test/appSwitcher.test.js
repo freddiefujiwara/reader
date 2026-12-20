@@ -22,9 +22,9 @@ describe('shouldShowAppSwitcher', () => {
 });
 
 describe('appLinksFor', () => {
-  it('15件を返し、トップは無く構成図が資産の次にある', () => {
+  it('16件を返し、トップは無く構成図が資産の次、在席が最後にある', () => {
     const links = appLinksFor();
-    expect(links).toHaveLength(15);
+    expect(links).toHaveLength(16);
     expect(links.map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
     expect(links[0].href).toBe('/blog/');
     expect(links.find((l) => l.name === 'トップ')).toBeUndefined();
@@ -33,6 +33,9 @@ describe('appLinksFor', () => {
     expect(links.find((l) => l.name === '構成図').href).toBe('/portfolio-treemap/');
     expect(links.find((l) => l.name === 'AI').href).toBe('/ai/');
     expect(links.find((l) => l.name === 'リーダー').href).toBe('/reader/');
+    expect(links[links.length - 1].name).toBe('在席');
+    expect(links[links.length - 1].href).toBe('/presence/');
+    expect(links[links.length - 1].iconHref).toBe('/presence/icon-192.png');
   });
 
   it('アイコンは同一オリジン絶対パスで、ブログだけ apple-touch-icon', () => {
@@ -48,6 +51,7 @@ describe('appLinksFor', () => {
     expect(links.find((l) => l.name === '構成図').href).toBe('/portfolio-treemap/');
     expect(links.find((l) => l.name === '資産').href).toBe('/asset/staging/');
     expect(links.find((l) => l.name === '資産').iconHref).toBe('/asset/staging/icon-192.png');
+    expect(links.find((l) => l.name === '在席').href).toBe('/presence/staging/');
   });
 
   it('現在アプリに current が付く', () => {
@@ -65,10 +69,18 @@ describe('appLinksFor overrides', () => {
     expect(treemap.iconHref).toBe('/portfolio-treemap/icon-192.png');
     expect(links.find((l) => l.name === '資産').href).toBe('/asset/');
   });
+  it('在席の上書き (マジックリンク) だけ href が差し替わる', () => {
+    const links = appLinksFor({ overrides: { presence: 'https://freddiefujiwara.com/presence/DUMMY' } });
+    const presence = links.find((l) => l.name === '在席');
+    expect(presence.href).toBe('https://freddiefujiwara.com/presence/DUMMY');
+    expect(presence.iconHref).toBe('/presence/icon-192.png');
+    expect(links.find((l) => l.name === 'タスク').href).toBe('/tasks/');
+  });
   it('未受信・不正な上書きでは従来URLのまま', () => {
     for (const overrides of [null, undefined, {}, { 'portfolio-treemap': 'http://example.com/' }, { 'portfolio-treemap': 42 }]) {
       const links = appLinksFor({ overrides });
       expect(links.find((l) => l.name === '構成図').href).toBe('/portfolio-treemap/');
+      expect(links.find((l) => l.name === '在席').href).toBe('/presence/');
     }
   });
   it('シート表示時に overrides 関数が読まれる', () => {
@@ -125,7 +137,7 @@ describe('mountAppSwitcher', () => {
     expect(sheet).not.toBeNull();
     expect(sheet.textContent).toContain('新しいタブで開きます（再生は続きます）');
     const items = sheet.querySelectorAll('.app-switcher-item');
-    expect(items).toHaveLength(15);
+    expect(items).toHaveLength(16);
     for (const item of items) {
       expect(item.target).toBe('_blank');
       expect(item.rel).toContain('noopener');
