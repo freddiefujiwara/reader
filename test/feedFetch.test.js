@@ -37,6 +37,19 @@ describe('fetchFeedXml', () => {
     const fetcher = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ url: 'x', content: null, error: 'HTTP 404' }) }));
     await expect(fetchFeedXml('https://example.com/f', { fetcher })).rejects.toThrow('HTTP 404');
   });
+  it('メイン側が上限エラーなら予備プロキシへ落とす', async () => {
+    const fetcher = vi.fn()
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ url: 'x', content: null, error: 'Exception: Service invoked too many times for one day: urlfetch.' }) })
+      .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, status: 200, content: XML }) });
+    await expect(fetchFeedXml('https://example.com/f', { fetcher, fallbackToken: 'fallback-token' })).resolves.toBe(XML);
+    expect(fetcher.mock.calls[1][0]).toContain('token=fallback-token');
+    expect(fetcher.mock.calls[1][0]).toContain('&url=');
+  });
+  it('予備トークン未設定ならメイン側のエラーをそのまま投げる', async () => {
+    const fetcher = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ url: 'x', content: null, error: 'quota' }) }));
+    await expect(fetchFeedXml('https://example.com/f', { fetcher, fallbackToken: '' })).rejects.toThrow('quota');
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
   it('HTTP エラーはステータス付きで投げ、再試行しない', async () => {
     const fetcher = vi.fn(async () => ({ ok: false, status: 500, json: async () => ({}) }));
     await expect(fetchFeedXml('https://example.com/f', { fetcher, retryDelayMs: 0 })).rejects.toThrow('HTTP 500');
