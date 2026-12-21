@@ -26,6 +26,16 @@ export const URL_FETCH_API_URL =
 // 取得だけで、reader-gas へのリクエストには付けない。
 export const URL_FETCH_TOKEN = (import.meta.env && import.meta.env.VITE_URL_FETCH_TOKEN) || '';
 
+// 予備アカウント側のプロキシ。メイン側の UrlFetch 日次上限事故
+// (2026-12-22) の逃がし先。応答形式が違う: { ok, status, content }。
+export const FALLBACK_PROXY_URL =
+  'https://script.google.com/macros/s/AKfycbzx_Bua75TNp2nbHO10TPHh71tK6hc_soA01j37XWqnGgGpnapEljLXE9S7lkYAloJw/exec';
+export const FALLBACK_PROXY_TOKEN = import.meta.env?.VITE_FETCH_PROXY_TOKEN || '';
+
+export function fallbackProxyUrl(fetchUrl, base = FALLBACK_PROXY_URL, token = FALLBACK_PROXY_TOKEN) {
+  return `${base}?token=${encodeURIComponent(token)}&url=${encodeURIComponent(fetchUrl)}`;
+}
+
 export function proxyUrl(fetchUrl, base = URL_FETCH_API_URL, token = URL_FETCH_TOKEN) {
   const url = `${base}?u=${encodeURIComponent(fetchUrl)}`;
   return token ? `${url}&token=${encodeURIComponent(token)}` : url;
@@ -36,7 +46,31 @@ function isRetryable(err) {
   return err instanceof TypeError;
 }
 
-export async function fetchFeedXml(fetchUrl, { fetcher = fetch, proxyBase = URL_FETCH_API_URL, token = URL_FETCH_TOKEN, retries = 1, retryDelayMs = 900, timeoutMs = 30000 } = {}) {
+export async function fetchFeedXml(fetchUrl, opts = {}) {
+  try {
+    return await fetchFeedXmlMain(fetchUrl, opts);
+  } catch (mainError) {
+    // メイン側が全滅したら予備プロキシへ落とす。
+    const { fetcher = fetch, fallbackBase = FALLBACK_PROXY_URL, fallbackToken = FALLBACK_PROXY_TOKEN, timeoutMs = 30000 } = opts;
+    if (!fallbackToken) throw mainError;
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    let res;
+    try {
+      res = await fetcher(fallbackProxyUrl(fetchUrl, fallbackBase, fallbackToken), { signal: controller.signal });
+    } catch {
+      throw mainError;
+    } finally {
+      clearTimeout(timer);
+    }
+    if (!res.ok) throw mainError;
+    const data = await res.json().catch(() => null);
+    if (!data || !data.ok || typeof data.content !== 'string' || !data.content) throw mainError;
+    return data.content;
+  }
+}
+
+async function fetchFeedXmlMain(fetchUrl, { fetcher = fetch, proxyBase = URL_FETCH_API_URL, token = URL_FETCH_TOKEN, retries = 1, retryDelayMs = 900, timeoutMs = 30000 } = {}) {
   return withRetry(async () => {
     // 応答が返らないまま固まるリクエストを打ち切る (タイムアウトは
     // AbortError になり、再試行対象の TypeError には含めない)。
