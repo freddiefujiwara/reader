@@ -108,9 +108,12 @@ function ensureStyle(doc) {
 .app-switcher-handle{flex:none;width:44px;height:5px;border-radius:999px;background:var(--border,#e3ddd0);margin:2px auto 14px}
 .app-switcher-title{flex:none;font-family:"Shippori Mincho B1","Hiragino Mincho ProN","Yu Mincho",serif;font-size:20px;font-weight:700;line-height:1.3}
 .app-switcher-note{flex:none;color:var(--muted,#5d5546);font-size:13px;margin:2px 0 16px}
-.app-switcher-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 8px;overflow-y:auto;min-height:0;max-height:calc(88dvh - 170px);overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:2px 0}
+/* グリッドは最大3段まで見せ、4段目以降はスクロール。
+   1段 = アイコン52px + 間隔6px + 名前1行 (11.5px * 1.35)。
+   小さい画面では従来の 88dvh 上限との小さい方を取る。 */
+.app-switcher-grid{--app-switcher-icon:52px;--app-switcher-row-gap:18px;--app-switcher-row:calc(var(--app-switcher-icon) + 6px + 11.5px * 1.35);display:grid;grid-template-columns:repeat(4,1fr);gap:var(--app-switcher-row-gap) 8px;overflow-y:auto;min-height:0;max-height:min(calc(var(--app-switcher-row) * 3 + var(--app-switcher-row-gap) * 2 + 4px),calc(88dvh - 170px));overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:2px 0}
 .app-switcher-item{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--text,#221d16);text-decoration:none;font-size:11.5px;line-height:1.35;text-align:center;word-break:break-word}
-.app-switcher-icon{width:52px;height:52px;border-radius:14px;object-fit:cover;display:block;background:var(--surface-elevated,#f7e9e2)}
+.app-switcher-icon{width:var(--app-switcher-icon,52px);height:var(--app-switcher-icon,52px);border-radius:14px;object-fit:cover;display:block;background:var(--surface-elevated,#f7e9e2)}
 .app-switcher-fallback{display:flex;align-items:center;justify-content:center;background:var(--link,#b23a1f);color:var(--bg,#fbfaf7);font-family:"Shippori Mincho B1","Hiragino Mincho ProN","Yu Mincho",serif;font-size:24px;font-weight:700}
 .app-switcher-item.is-current .app-switcher-icon{outline:2px solid var(--link,#b23a1f);outline-offset:2px}
 .app-switcher-item.is-current{color:var(--link,#b23a1f);font-weight:700}
