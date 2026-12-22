@@ -52,7 +52,8 @@ vi.mock('../src/config.js', () => ({
 }));
 
 import App from '../src/App.vue';
-import { listArticles } from '../src/lib/api.js';
+import { getFetchProxyToken, listArticles } from '../src/lib/api.js';
+import { setFallbackProxyToken } from '../src/lib/feedFetch.js';
 
 const unauthorized = async () => {
   throw new Error('unauthorized');
@@ -144,5 +145,20 @@ describe('セッション失効時の遷移', () => {
     expect(errors).toEqual([]);
     expectExpiredToSignin();
     await settleApp();
+  });
+
+  it('トークン取得の応答前にログアウトしたら、応答後もトークンを保持しない', async () => {
+    let resolveToken;
+    getFetchProxyToken.mockImplementation(
+      () => new Promise((resolve) => { resolveToken = resolve; })
+    );
+    mountApp();
+    await flushUntil(() => !!findButton(el, 'ログアウト'));
+    findButton(el, 'ログアウト').click();
+    await flushUntil(() => signinShown());
+    setFallbackProxyToken.mockClear();
+    resolveToken({ ok: true, token: 'dummy-fallback-token' });
+    await settleApp();
+    expect(setFallbackProxyToken).not.toHaveBeenCalledWith('dummy-fallback-token');
   });
 });

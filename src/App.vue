@@ -1063,6 +1063,10 @@ async function loadFallbackProxyToken() {
   if (!s || s.role !== 'owner') return;
   try {
     const data = await getFetchProxyToken(s.token);
+    // 応答が遅れて、その間にログアウト・セッション切替が起きたら
+    // トークンをメモリへ戻さない (リクエスト時のセッションが
+    // 今も有効な場合だけ保持する)。
+    if (session.value !== s) return;
     setFallbackProxyToken(data.token || '');
   } catch { /* フォールバック無しで続行 */ }
 }
