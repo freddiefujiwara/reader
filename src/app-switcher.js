@@ -9,31 +9,35 @@
 // Links open in a new tab, like article links in reader, so music
 // playback in the current tab keeps going.
 
+// 既定の並びは利用頻度順 (2026-12-22 本人決定)。
+// スクロールなしで見える3段 (12件) に毎日使うものを集め、
+// 今開いているリーダーは最後。管理画面で並び替えれば端末・
+// サーバー保存の順番が優先される。
 export const APP_LINKS = [
-  // トップ (/) はブログと被るため入れない (2026-12-17 本人決定)。
-  { name: 'ブログ', path: '/blog/', icon: 'apple-touch-icon.png', initial: '文' },
-  { name: '持ち物', path: '/everything-i-own-admin/', icon: 'icon-192.png', initial: '物' },
-  { name: 'ツイート', path: '/tweet/', icon: 'icon-192.png', initial: '呟' },
-  { name: 'アラーム', path: '/alarm/', icon: 'icon-192.png', initial: '覚' },
-  { name: '健康', path: '/health/', icon: 'icon-192.png', initial: '健' },
-  { name: '資産', path: '/asset/', icon: 'icon-192.png', initial: '資' },
-  // ポートフォリオ構成図。ステージングと icon-192.png が無いため、
-  // ステージングでも本番へ開き、アイコンは頭文字タイルに落ちる。
-  { name: '構成図', path: '/portfolio-treemap/', icon: 'icon-192.png', initial: '構', noStaging: true },
-  { name: 'SNS Analytics', path: '/social/', icon: 'icon-192.png', initial: '析' },
-  { name: 'バケットリスト', path: '/bucket-list-admin/', icon: 'icon-192.png', initial: '夢' },
-  { name: '学习', path: '/xuexi/', icon: 'icon-192.png', initial: '学' },
-  { name: 'リーダー', path: '/reader/', icon: 'icon-192.png', initial: '読' },
-  { name: '音楽管理', path: '/music-admin/', icon: 'icon-192.png', initial: '歌' },
   { name: 'AI', path: '/ai/', icon: 'icon-192.png', initial: '智' },
-  { name: 'Gmail', path: '/gmail/', icon: 'icon-192.png', initial: '郵' },
-  { name: 'タスク', path: '/tasks/', icon: 'icon-192.png', initial: '務' },
-  // 在席確認 (presence)。icon-192.png が無いため頭文字タイルに落ちる。
-  // マジックリンクはサーバーがオーナーにだけ overrides で配る。
-  { name: '在席', path: '/presence/', icon: 'icon-192.png', initial: '席' },
   // ホワイトボード。icon-192.png が無いため頭文字タイルに落ちる。
   // リンクは素の /whiteboard/ (マジックリンクは使わない)。
   { name: 'ホワイトボード', path: '/whiteboard/', icon: 'icon-192.png', initial: '板' },
+  { name: 'タスク', path: '/tasks/', icon: 'icon-192.png', initial: '務' },
+  { name: 'Gmail', path: '/gmail/', icon: 'icon-192.png', initial: '郵' },
+  // トップ (/) はブログと被るため入れない (2026-12-17 本人決定)。
+  { name: 'ブログ', path: '/blog/', icon: 'apple-touch-icon.png', initial: '文' },
+  { name: '健康', path: '/health/', icon: 'icon-192.png', initial: '健' },
+  { name: '資産', path: '/asset/', icon: 'icon-192.png', initial: '資' },
+  { name: 'アラーム', path: '/alarm/', icon: 'icon-192.png', initial: '覚' },
+  { name: '学习', path: '/xuexi/', icon: 'icon-192.png', initial: '学' },
+  { name: 'SNS Analytics', path: '/social/', icon: 'icon-192.png', initial: '析' },
+  { name: 'ツイート', path: '/tweet/', icon: 'icon-192.png', initial: '呟' },
+  { name: '音楽管理', path: '/music-admin/', icon: 'icon-192.png', initial: '歌' },
+  { name: '持ち物', path: '/everything-i-own-admin/', icon: 'icon-192.png', initial: '物' },
+  // 在席確認 (presence)。icon-192.png が無いため頭文字タイルに落ちる。
+  // マジックリンクはサーバーがオーナーにだけ overrides で配る。
+  { name: '在席', path: '/presence/', icon: 'icon-192.png', initial: '席' },
+  // ポートフォリオ構成図。ステージングと icon-192.png が無いため、
+  // ステージングでも本番へ開き、アイコンは頭文字タイルに落ちる。
+  { name: '構成図', path: '/portfolio-treemap/', icon: 'icon-192.png', initial: '構', noStaging: true },
+  { name: 'バケットリスト', path: '/bucket-list-admin/', icon: 'icon-192.png', initial: '夢' },
+  { name: 'リーダー', path: '/reader/', icon: 'icon-192.png', initial: '読' },
 ];
 
 // アプリの識別子はパスのスラッシュを除いたもの (overrides のキーと同型)。

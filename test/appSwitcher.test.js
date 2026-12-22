@@ -24,23 +24,25 @@ describe('shouldShowAppSwitcher', () => {
 });
 
 describe('appLinksFor', () => {
-  it('17件を返し、トップは無く構成図が資産の次、ホワイトボードが最後にある', () => {
+  it('17件を利用頻度順の既定並びで返し、トップは無くリーダーが最後にある', () => {
     const links = appLinksFor();
     expect(links).toHaveLength(17);
-    expect(links.map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
-    expect(links[0].href).toBe('/blog/');
+    expect(links.map((l) => l.name)).toEqual([
+      'AI', 'ホワイトボード', 'タスク', 'Gmail',
+      'ブログ', '健康', '資産', 'アラーム',
+      '学习', 'SNS Analytics', 'ツイート', '音楽管理',
+      '持ち物', '在席', '構成図', 'バケットリスト',
+      'リーダー',
+    ]);
+    expect(links[0].href).toBe('/ai/');
     expect(links.find((l) => l.name === 'トップ')).toBeUndefined();
-    const names = links.map((l) => l.name);
-    expect(names.indexOf('構成図')).toBe(names.indexOf('資産') + 1);
     expect(links.find((l) => l.name === '構成図').href).toBe('/portfolio-treemap/');
-    expect(links.find((l) => l.name === 'AI').href).toBe('/ai/');
-    expect(links.find((l) => l.name === 'リーダー').href).toBe('/reader/');
-    expect(links[links.length - 2].name).toBe('在席');
-    expect(links[links.length - 2].href).toBe('/presence/');
-    expect(links[links.length - 1].name).toBe('ホワイトボード');
-    expect(links[links.length - 1].href).toBe('/whiteboard/');
-    expect(links[links.length - 1].iconHref).toBe('/whiteboard/icon-192.png');
-    expect(links[links.length - 1].initial).toBe('板');
+    expect(links.find((l) => l.name === '在席').href).toBe('/presence/');
+    expect(links[1].href).toBe('/whiteboard/');
+    expect(links[1].iconHref).toBe('/whiteboard/icon-192.png');
+    expect(links[1].initial).toBe('板');
+    expect(links[links.length - 1].name).toBe('リーダー');
+    expect(links[links.length - 1].href).toBe('/reader/');
   });
 
   it('アイコンは同一オリジン絶対パスで、ブログだけ apple-touch-icon', () => {
@@ -183,7 +185,7 @@ describe('mountAppSwitcher', () => {
     img.dispatchEvent(new Event('error'));
     const fallback = document.querySelector('.app-switcher-fallback');
     expect(fallback).not.toBeNull();
-    expect(fallback.textContent).toBe('文');
+    expect(fallback.textContent).toBe('智');
   });
 
   it('extraActions はシート下部に出て、押すと閉じてから呼ばれる', () => {
@@ -215,10 +217,10 @@ describe('applyAppOrder / appLinksFor order', () => {
     const links = appLinksFor({ order: ['whiteboard', 'reader', 'blog'] });
     expect(links.slice(0, 3).map((l) => l.name)).toEqual(['ホワイトボード', 'リーダー', 'ブログ']);
     expect(links).toHaveLength(17);
-    expect(links[3].name).toBe('持ち物');
+    expect(links[3].name).toBe('AI');
   });
   it('未知id・重複は無視し、未保存なら既定順', () => {
-    expect(applyAppOrder(APP_LINKS, ['nope', 'ai', 'ai']).map(appIdOf).slice(0, 2)).toEqual(['ai', 'blog']);
+    expect(applyAppOrder(APP_LINKS, ['nope', 'tasks', 'tasks']).map(appIdOf).slice(0, 2)).toEqual(['tasks', 'ai']);
     expect(appLinksFor({ order: null }).map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
     expect(appLinksFor({ order: [] }).map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
   });
