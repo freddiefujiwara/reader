@@ -30,9 +30,19 @@ export const URL_FETCH_TOKEN = (import.meta.env && import.meta.env.VITE_URL_FETC
 // (2026-12-22) の逃がし先。応答形式が違う: { ok, status, content }。
 export const FALLBACK_PROXY_URL =
   'https://script.google.com/macros/s/AKfycbzx_Bua75TNp2nbHO10TPHh71tK6hc_soA01j37XWqnGgGpnapEljLXE9S7lkYAloJw/exec';
-export const FALLBACK_PROXY_TOKEN = import.meta.env?.VITE_FETCH_PROXY_TOKEN || '';
+// トークンは公開ビルドへ埋め込まず、ログイン後に reader-gas
+// (action=fetch_proxy_token、オーナーセッションのみ) から取得して
+// setFallbackProxyToken で渡す。未取得の間は空で、フォールバック
+// せずメイン側のみで取得する。
+let fallbackProxyToken = '';
+export function setFallbackProxyToken(token) {
+  fallbackProxyToken = typeof token === 'string' ? token : '';
+}
+export function getFallbackProxyToken() {
+  return fallbackProxyToken;
+}
 
-export function fallbackProxyUrl(fetchUrl, base = FALLBACK_PROXY_URL, token = FALLBACK_PROXY_TOKEN) {
+export function fallbackProxyUrl(fetchUrl, base = FALLBACK_PROXY_URL, token = fallbackProxyToken) {
   return `${base}?token=${encodeURIComponent(token)}&url=${encodeURIComponent(fetchUrl)}`;
 }
 
@@ -51,7 +61,7 @@ export async function fetchFeedXml(fetchUrl, opts = {}) {
     return await fetchFeedXmlMain(fetchUrl, opts);
   } catch (mainError) {
     // メイン側が全滅したら予備プロキシへ落とす。
-    const { fetcher = fetch, fallbackBase = FALLBACK_PROXY_URL, fallbackToken = FALLBACK_PROXY_TOKEN, timeoutMs = 30000 } = opts;
+    const { fetcher = fetch, fallbackBase = FALLBACK_PROXY_URL, fallbackToken = fallbackProxyToken, timeoutMs = 30000 } = opts;
     if (!fallbackToken) throw mainError;
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(), timeoutMs);
