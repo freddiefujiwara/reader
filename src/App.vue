@@ -1067,6 +1067,10 @@ async function loadFallbackProxyToken() {
     // トークンをメモリへ戻さない (リクエスト時のセッションが
     // 今も有効な場合だけ保持する)。
     if (session.value !== s) return;
+    if (s.expiresAt) {
+      const exp = Date.parse(s.expiresAt);
+      if (!Number.isNaN(exp) && exp <= Date.now()) return;
+    }
     setFallbackProxyToken(data.token || '');
   } catch { /* フォールバック無しで続行 */ }
 }

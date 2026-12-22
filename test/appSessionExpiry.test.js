@@ -161,4 +161,27 @@ describe('セッション失効時の遷移', () => {
     await settleApp();
     expect(setFallbackProxyToken).not.toHaveBeenCalledWith('dummy-fallback-token');
   });
+
+  it('トークン取得の応答前にセッション期限が切れたら、応答後もトークンを保持しない', async () => {
+    const start = Date.now();
+    localStorage.setItem(
+      'reader:session:v1',
+      JSON.stringify({ token: 'tok', role: 'owner', expiresAt: new Date(start + 1000).toISOString() })
+    );
+    let resolveToken;
+    getFetchProxyToken.mockImplementation(
+      () => new Promise((resolve) => { resolveToken = resolve; })
+    );
+    mountApp();
+    await flushUntil(() => !!findButton(el, 'ログアウト'));
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(start + 2000);
+    try {
+      setFallbackProxyToken.mockClear();
+      resolveToken({ ok: true, token: 'dummy-fallback-token' });
+      await settleApp();
+      expect(setFallbackProxyToken).not.toHaveBeenCalledWith('dummy-fallback-token');
+    } finally {
+      nowSpy.mockRestore();
+    }
+  });
 });
