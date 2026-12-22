@@ -31,7 +31,34 @@ export const APP_LINKS = [
   // 在席確認 (presence)。icon-192.png が無いため頭文字タイルに落ちる。
   // マジックリンクはサーバーがオーナーにだけ overrides で配る。
   { name: '在席', path: '/presence/', icon: 'icon-192.png', initial: '席' },
+  // ホワイトボード。icon-192.png が無いため頭文字タイルに落ちる。
+  // リンクは素の /whiteboard/ (マジックリンクは使わない)。
+  { name: 'ホワイトボード', path: '/whiteboard/', icon: 'icon-192.png', initial: '板' },
 ];
+
+// アプリの識別子はパスのスラッシュを除いたもの (overrides のキーと同型)。
+// 並び順の保存・同期ではこの id の配列を使う。
+export function appIdOf(app) {
+  return String(app?.path || '').replace(/^\/+|\/+$/g, '');
+}
+
+export const DEFAULT_APP_ORDER = APP_LINKS.map(appIdOf);
+
+// 保存された並び順 (id 配列) をリンク一覧へ適用する純関数。
+// 未知 id・重複は無視し、順番に無いアプリ (新規追加分) は
+// 既定順のまま末尾に付く。
+export function applyAppOrder(links, order) {
+  if (!Array.isArray(order) || !order.length) return links.slice();
+  const byId = new Map(links.map((l) => [appIdOf(l), l]));
+  const out = [];
+  const seen = new Set();
+  for (const id of order) {
+    const link = byId.get(id);
+    if (link && !seen.has(id)) { seen.add(id); out.push(link); }
+  }
+  for (const link of links) if (!seen.has(appIdOf(link))) out.push(link);
+  return out;
+}
 
 export function shouldShowAppSwitcher(session) {
   return session?.role === 'owner';
@@ -48,8 +75,8 @@ export function isCurrentApp(pathname, appPath) {
 // 状態埋め込み URL やマジックリンクなど
 // 公開リポジトリへ入れないリンク用で、受け取った側はメモリ保持のみ。
 // キーはパスのスラッシュを除いたもの。https の値だけを通す。
-export function appLinksFor({ staging = false, currentPath = '', overrides = null } = {}) {
-  return APP_LINKS.map((app) => {
+export function appLinksFor({ staging = false, currentPath = '', overrides = null, order = null } = {}) {
+  return applyAppOrder(APP_LINKS, order).map((app) => {
     const key = app.path.replace(/^\/+|\/+$/g, '');
     const override = overrides && typeof overrides === 'object' ? overrides[key] : '';
     const href = typeof override === 'string' && /^https:\/\/[^\s]+$/.test(override.trim())
@@ -77,17 +104,17 @@ function ensureStyle(doc) {
 .app-switcher-dots{display:grid;grid-template-columns:repeat(3,5px);gap:3px}
 .app-switcher-dots i{width:5px;height:5px;border-radius:50%;background:var(--link,#b23a1f)}
 .app-switcher-overlay{position:fixed;inset:0;z-index:200;background:rgba(34,29,22,.45);display:flex;align-items:flex-end;justify-content:center}
-.app-switcher-sheet{width:100%;max-width:560px;max-height:88dvh;overflow:auto;background:var(--bg,#fbfaf7);color:var(--text,#221d16);border-radius:24px 24px 0 0;padding:10px 20px calc(18px + env(safe-area-inset-bottom,0px));box-shadow:var(--shadow,0 10px 30px rgba(64,42,20,.18));font-family:inherit}
-.app-switcher-handle{width:44px;height:5px;border-radius:999px;background:var(--border,#e3ddd0);margin:2px auto 14px}
-.app-switcher-title{font-family:"Shippori Mincho B1","Hiragino Mincho ProN","Yu Mincho",serif;font-size:20px;font-weight:700;line-height:1.3}
-.app-switcher-note{color:var(--muted,#5d5546);font-size:13px;margin:2px 0 16px}
-.app-switcher-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 8px}
+.app-switcher-sheet{width:100%;max-width:560px;max-height:88dvh;display:flex;flex-direction:column;overflow:hidden;background:var(--bg,#fbfaf7);color:var(--text,#221d16);border-radius:24px 24px 0 0;padding:10px 20px calc(18px + env(safe-area-inset-bottom,0px));box-shadow:var(--shadow,0 10px 30px rgba(64,42,20,.18));font-family:inherit}
+.app-switcher-handle{flex:none;width:44px;height:5px;border-radius:999px;background:var(--border,#e3ddd0);margin:2px auto 14px}
+.app-switcher-title{flex:none;font-family:"Shippori Mincho B1","Hiragino Mincho ProN","Yu Mincho",serif;font-size:20px;font-weight:700;line-height:1.3}
+.app-switcher-note{flex:none;color:var(--muted,#5d5546);font-size:13px;margin:2px 0 16px}
+.app-switcher-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:18px 8px;overflow-y:auto;min-height:0;max-height:calc(88dvh - 170px);overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding:2px 0}
 .app-switcher-item{display:flex;flex-direction:column;align-items:center;gap:6px;color:var(--text,#221d16);text-decoration:none;font-size:11.5px;line-height:1.35;text-align:center;word-break:break-word}
 .app-switcher-icon{width:52px;height:52px;border-radius:14px;object-fit:cover;display:block;background:var(--surface-elevated,#f7e9e2)}
 .app-switcher-fallback{display:flex;align-items:center;justify-content:center;background:var(--link,#b23a1f);color:var(--bg,#fbfaf7);font-family:"Shippori Mincho B1","Hiragino Mincho ProN","Yu Mincho",serif;font-size:24px;font-weight:700}
 .app-switcher-item.is-current .app-switcher-icon{outline:2px solid var(--link,#b23a1f);outline-offset:2px}
 .app-switcher-item.is-current{color:var(--link,#b23a1f);font-weight:700}
-.app-switcher-actions{display:flex;justify-content:center;gap:28px;margin-top:20px;padding-top:14px;border-top:1px solid var(--border,#e3ddd0)}
+.app-switcher-actions{flex:none;display:flex;justify-content:center;gap:28px;margin-top:20px;padding-top:14px;border-top:1px solid var(--border,#e3ddd0)}
 .app-switcher-action{background:none;border:0;color:var(--muted,#5d5546);font:inherit;font-size:13px;padding:6px 4px;cursor:pointer}
 @media (min-width:721px){
   .app-switcher-overlay{align-items:flex-start;justify-content:flex-end;background:rgba(34,29,22,.28)}
@@ -108,6 +135,7 @@ function ensureStyle(doc) {
 //   extraActions: [{ label, onClick }] shown at the sheet bottom
 //   extraActionsMobileOnly: hide extraActions on wide screens
 //   overrides: link overrides object, or a function returning it
+//   order: app id array (saved order), or a function returning it
 // Returns a dispose function.
 export function mountAppSwitcher(buttonEl, options = {}) {
   const doc = buttonEl.ownerDocument;
@@ -172,7 +200,8 @@ export function mountAppSwitcher(buttonEl, options = {}) {
     const grid = doc.createElement('div');
     grid.className = 'app-switcher-grid';
     const overrides = typeof options.overrides === 'function' ? options.overrides() : options.overrides;
-    for (const app of appLinksFor({ staging: !!options.staging, currentPath, overrides })) {
+    const order = typeof options.order === 'function' ? options.order() : options.order;
+    for (const app of appLinksFor({ staging: !!options.staging, currentPath, overrides, order })) {
       const a = doc.createElement('a');
       a.className = `app-switcher-item${app.current ? ' is-current' : ''}`;
       a.href = app.href;

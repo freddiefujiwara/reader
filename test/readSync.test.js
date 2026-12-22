@@ -351,6 +351,8 @@ describe('createReadSync (同期の取りまとめ)', () => {
     expect(send.mock.calls[0][0]).toEqual({
       changes: [{ article_id: 'other-1', is_read: true, updated_at: T1 }],
       since: 'w0',
+      // アプリ並び順の未送信分が無ければ null (相乗りなし)
+      appSwitcherOrder: null,
     });
     expect(await loadReadSyncOutbox()).toEqual([]);
     const row = (await loadLocalArticles()).find((a) => a.id === 'cs-1');

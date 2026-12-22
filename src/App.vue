@@ -1,7 +1,7 @@
 <script setup>
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue';
 import { API_URL, GOOGLE_CLIENT_ID } from './config.js';
-import { mountAppSwitcher, shouldShowAppSwitcher } from './app-switcher.js';
+import { DEFAULT_APP_ORDER, appIdOf, appLinksFor, mountAppSwitcher, shouldShowAppSwitcher } from './app-switcher.js';
 import { isStagingBuild } from './staging-banner.js';
 import {
   deleteFeed,
@@ -144,6 +144,7 @@ import {
 import { clearPlayerMediaSession, setPlayerMediaSession } from './lib/mediaSession.js';
 import { createEventQueue, createListenTracker } from './lib/eventLog.js';
 import { createReadSync } from './lib/readSync.js';
+import { applyServerAppOrder, loadAppOrderState, saveLocalAppOrder } from './lib/appOrder.js';
 import { fireAudioTriggerNow, requestAudioTriggers, setAudioTriggerConfig } from './lib/audioTrigger.js';
 import { registerWebMcpTools } from './lib/webmcp.js';
 import { buildReaderTools } from './lib/webmcpTools.js';
@@ -227,6 +228,7 @@ const adminCategory = ref('');
 const adminTab = ref('feeds');
 const ADMIN_TABS = [
   { key: 'feeds', label: 'フィード' },
+  { key: 'apps', label: 'アプリ' },
   { key: 'settings', label: '全体設定' },
   { key: 'share', label: '共有リンク' },
 ];
@@ -328,6 +330,16 @@ const showAppSwitcher = computed(() => shouldShowAppSwitcher(session.value));
 const appSwitcherButton = ref(null);
 // サーバーがオーナーだけに配るリンク上書き。メモリ保持のみで永続化しない。
 const appSwitcherOverrides = ref(null);
+// アプリ並び順 (端末の IndexedDB が正、サーバーへは既読同期で送る)。
+const appOrderState = ref(null);
+const appOrderDirty = computed(() => appOrderState.value?.dirty === true);
+const orderedApps = computed(() => appLinksFor({
+  staging: isStagingBuild(),
+  currentPath: location.pathname,
+  overrides: appSwitcherOverrides.value,
+  order: appOrderState.value?.order || null,
+}));
+loadAppOrderState().then((state) => { if (state) appOrderState.value = state; }).catch(() => {});
 let disposeAppSwitcher = null;
 async function setupAppSwitcher() {
   if (disposeAppSwitcher || !showAppSwitcher.value) return;
@@ -337,6 +349,7 @@ async function setupAppSwitcher() {
     staging: isStagingBuild(),
     currentPath: () => location.pathname,
     overrides: () => appSwitcherOverrides.value,
+    order: () => appOrderState.value?.order || null,
     extraActions: [
       { label: '管理', onClick: () => openFeedAdmin() },
       { label: 'ログアウト', onClick: () => signOut() },
@@ -825,6 +838,12 @@ async function refreshOnce() {
       // なり、依頼も出ない)。保持はメモリだけ (永続化しない)。
       setAudioTriggerConfig(payload.audioTrigger);
       appSwitcherOverrides.value = payload.appSwitcherOverrides || null;
+      // アプリ並び順のサーバー値。ローカルが新しい間は上書きしない
+      // (applyServerAppOrder の最終書き込み優先)。
+      if (payload.appSwitcherOrder) {
+        const merged = await applyServerAppOrder(payload.appSwitcherOrder).catch(() => null);
+        if (merged) appOrderState.value = merged;
+      }
       if (needImport) importPayload = payload;
       if (Array.isArray(payload.articles)) starRows = payload.articles;
       listOk = true;
@@ -1405,8 +1424,10 @@ const eventQueue = createEventQueue({
 // (DESIGN-read-sync.md)。読み取り専用では送らない (サーバー側でも
 // forbidden)。同期の失敗は操作を止めない (readSync 側で受ける)。
 const readSync = createReadSync({
-  send: ({ changes, since }) => syncReadStates(session.value.token, { changes, since }),
+  send: ({ changes, since, appSwitcherOrder }) =>
+    syncReadStates(session.value.token, { changes, since, appSwitcherOrder }),
   enabled: () => !!session.value && isOwner.value,
+  onAppOrder: (state) => { appOrderState.value = state; },
 });
 
 function queueEvent(event) {
@@ -3385,6 +3406,98 @@ function onDragPointerCancel() {
   drag.value = null;
 }
 
+/* ---- アプリ並び替え (管理画面・グリッド) ---- */
+
+// シートと同じ見た目のグリッドを Pointer Events でドラッグする。
+// アイコンを掴んだら即ドラッグ開始 (touch-action:none でページ
+// スクロールと競合しない。スクロールはグリッドの外から)。
+// 並び替えは端末へ即保存し、サーバーへは既読同期のタイミング
+// (変更から10秒・背景更新・前面復帰) で送る。
+const appDrag = ref(null);
+const appIconFailed = ref(new Set());
+
+function onAppIconError(id) {
+  const next = new Set(appIconFailed.value);
+  next.add(id);
+  appIconFailed.value = next;
+}
+
+async function applyAppOrderIds(ids) {
+  const state = await saveLocalAppOrder(ids).catch(() => null);
+  if (state) {
+    appOrderState.value = state;
+    readSync.schedule();
+  }
+}
+
+function onAppDragPointerDown(event, index) {
+  if (event.button != null && event.button > 0) return;
+  const item = event.currentTarget;
+  const grid = item?.parentElement;
+  if (!grid) return;
+  const items = [...grid.querySelectorAll(':scope > .app-order-item')];
+  if (items.length !== orderedApps.value.length) return;
+  const rects = items.map((el) => {
+    const r = el.getBoundingClientRect();
+    return { cx: r.left + r.width / 2, cy: r.top + r.height / 2 };
+  });
+  appDrag.value = {
+    from: index, target: index, dx: 0, dy: 0, rects,
+    startX: event.clientX, startY: event.clientY,
+  };
+  try { item.setPointerCapture(event.pointerId); } catch { /* 続行 */ }
+  event.preventDefault();
+}
+
+function onAppDragPointerMove(event) {
+  const d = appDrag.value;
+  if (!d) return;
+  d.dx = event.clientX - d.startX;
+  d.dy = event.clientY - d.startY;
+  const x = d.rects[d.from].cx + d.dx;
+  const y = d.rects[d.from].cy + d.dy;
+  let best = d.from;
+  let bestDist = Infinity;
+  d.rects.forEach((r, i) => {
+    const dist = (r.cx - x) ** 2 + (r.cy - y) ** 2;
+    if (dist < bestDist) { bestDist = dist; best = i; }
+  });
+  d.target = best;
+}
+
+function onAppDragPointerUp() {
+  const d = appDrag.value;
+  appDrag.value = null;
+  if (!d || d.target === d.from) return;
+  const next = moveItemToIndex(orderedApps.value, d.from, d.target);
+  if (next) applyAppOrderIds(next.map(appIdOf));
+}
+
+function onAppDragPointerCancel() {
+  appDrag.value = null;
+}
+
+function appOrderItemStyle(index) {
+  const d = appDrag.value;
+  if (!d || index !== d.from) return undefined;
+  return { transform: `translate(${d.dx}px, ${d.dy}px)` };
+}
+
+// キーボードでも並び替えられるようにする (左右キーで1つ移動)。
+function onAppOrderKeydown(event, index) {
+  const delta = event.key === 'ArrowLeft' ? -1 : event.key === 'ArrowRight' ? 1 : 0;
+  if (!delta) return;
+  const target = index + delta;
+  if (target < 0 || target >= orderedApps.value.length) return;
+  event.preventDefault();
+  const next = moveItemToIndex(orderedApps.value, index, target);
+  if (next) applyAppOrderIds(next.map(appIdOf));
+}
+
+function resetAppOrder() {
+  applyAppOrderIds(DEFAULT_APP_ORDER.slice());
+}
+
 // ドラッグ中の各行の変位。掴んだ行は指に追随し、挿入先までの間の
 // 行は掴んだ行のピッチ分だけ詰めて表示する。
 function feedCardDragStyle(index) {
@@ -4403,6 +4516,50 @@ onMounted(async () => {
             </template>
           </template>
           </template>
+
+          <!-- アプリ切り替えシートの並び替え。シートと同じ見た目の
+               グリッドをドラッグで並び替える。保存は端末へ即時、
+               サーバーへは既読同期のタイミングで送る。 -->
+          <section v-if="adminTab === 'apps'" class="panel app-order-panel">
+            <h2 class="feed-form-title">アプリの並び替え</h2>
+            <p class="hint">アイコンをドラッグして並び替えます。順番はこの端末にすぐ保存され、既読同期のタイミングで他の端末にも伝わります。<span v-if="appOrderDirty">（未送信の変更があります）</span></p>
+            <div class="app-order-grid">
+              <div
+                v-for="(app, i) in orderedApps"
+                :key="appIdOf(app)"
+                class="app-order-item"
+                :class="{
+                  dragging: appDrag && appDrag.from === i,
+                  'drop-target': appDrag && appDrag.target === i && appDrag.from !== i,
+                  'is-current': app.current,
+                }"
+                :style="appOrderItemStyle(i)"
+                tabindex="0"
+                role="button"
+                :aria-label="`${app.name}（左右キーで並び替え）`"
+                @pointerdown="onAppDragPointerDown($event, i)"
+                @pointermove="onAppDragPointerMove"
+                @pointerup="onAppDragPointerUp"
+                @pointercancel="onAppDragPointerCancel"
+                @keydown="onAppOrderKeydown($event, i)"
+              >
+                <span v-if="appIconFailed.has(appIdOf(app))" class="app-order-icon app-order-fallback">{{ app.initial }}</span>
+                <img
+                  v-else
+                  class="app-order-icon"
+                  :src="app.iconHref"
+                  alt=""
+                  loading="lazy"
+                  draggable="false"
+                  @error="onAppIconError(appIdOf(app))"
+                />
+                <span>{{ app.name }}</span>
+              </div>
+            </div>
+            <div class="feed-actions">
+              <button class="ghost" type="button" @click="resetAppOrder">既定の順番に戻す</button>
+            </div>
+          </section>
 
           <!-- スター選定の全体設定 (既定ルール)。個別設定の無い
                フィードはこのルールに従う。 -->
