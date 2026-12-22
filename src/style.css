@@ -1611,3 +1611,70 @@ button.ghost.danger {
   gap: 10px;
   align-items: center;
 }
+
+/* アプリ並び替え (管理画面)。シート (app-switcher.js) と同じ見た目。 */
+.app-order-grid {
+  display: grid;
+  grid-template-columns: repeat(4, 1fr);
+  gap: 18px 8px;
+  margin: 16px 0;
+}
+.app-order-item {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 6px;
+  font-size: 11.5px;
+  line-height: 1.35;
+  text-align: center;
+  word-break: break-word;
+  cursor: grab;
+  touch-action: none;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+  border-radius: 14px;
+  padding: 4px 0;
+}
+.app-order-item:focus-visible {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}
+.app-order-item.dragging {
+  cursor: grabbing;
+  position: relative;
+  z-index: 2;
+  opacity: 0.9;
+  filter: drop-shadow(0 8px 16px rgba(64, 42, 20, 0.35));
+}
+.app-order-item.drop-target {
+  outline: 2px dashed var(--link);
+  outline-offset: 2px;
+}
+.app-order-item.is-current {
+  color: var(--link);
+  font-weight: 700;
+}
+.app-order-icon {
+  width: 52px;
+  height: 52px;
+  border-radius: 14px;
+  object-fit: cover;
+  display: block;
+  background: var(--surface-elevated, #f7e9e2);
+  pointer-events: none;
+}
+.app-order-fallback {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--link);
+  color: var(--bg);
+  font-family: "Shippori Mincho B1", "Hiragino Mincho ProN", "Yu Mincho", serif;
+  font-size: 24px;
+  font-weight: 700;
+}
+.app-order-item.is-current .app-order-icon {
+  outline: 2px solid var(--link);
+  outline-offset: 2px;
+}

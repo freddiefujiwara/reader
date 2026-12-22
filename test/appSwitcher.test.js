@@ -4,6 +4,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import {
   APP_LINKS,
+  applyAppOrder,
+  appIdOf,
   appLinksFor,
   isCurrentApp,
   mountAppSwitcher,
@@ -22,9 +24,9 @@ describe('shouldShowAppSwitcher', () => {
 });
 
 describe('appLinksFor', () => {
-  it('16件を返し、トップは無く構成図が資産の次、在席が最後にある', () => {
+  it('17件を返し、トップは無く構成図が資産の次、ホワイトボードが最後にある', () => {
     const links = appLinksFor();
-    expect(links).toHaveLength(16);
+    expect(links).toHaveLength(17);
     expect(links.map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
     expect(links[0].href).toBe('/blog/');
     expect(links.find((l) => l.name === 'トップ')).toBeUndefined();
@@ -33,9 +35,12 @@ describe('appLinksFor', () => {
     expect(links.find((l) => l.name === '構成図').href).toBe('/portfolio-treemap/');
     expect(links.find((l) => l.name === 'AI').href).toBe('/ai/');
     expect(links.find((l) => l.name === 'リーダー').href).toBe('/reader/');
-    expect(links[links.length - 1].name).toBe('在席');
-    expect(links[links.length - 1].href).toBe('/presence/');
-    expect(links[links.length - 1].iconHref).toBe('/presence/icon-192.png');
+    expect(links[links.length - 2].name).toBe('在席');
+    expect(links[links.length - 2].href).toBe('/presence/');
+    expect(links[links.length - 1].name).toBe('ホワイトボード');
+    expect(links[links.length - 1].href).toBe('/whiteboard/');
+    expect(links[links.length - 1].iconHref).toBe('/whiteboard/icon-192.png');
+    expect(links[links.length - 1].initial).toBe('板');
   });
 
   it('アイコンは同一オリジン絶対パスで、ブログだけ apple-touch-icon', () => {
@@ -52,6 +57,7 @@ describe('appLinksFor', () => {
     expect(links.find((l) => l.name === '資産').href).toBe('/asset/staging/');
     expect(links.find((l) => l.name === '資産').iconHref).toBe('/asset/staging/icon-192.png');
     expect(links.find((l) => l.name === '在席').href).toBe('/presence/staging/');
+    expect(links.find((l) => l.name === 'ホワイトボード').href).toBe('/whiteboard/staging/');
   });
 
   it('現在アプリに current が付く', () => {
@@ -137,7 +143,7 @@ describe('mountAppSwitcher', () => {
     expect(sheet).not.toBeNull();
     expect(sheet.textContent).toContain('新しいタブで開きます（再生は続きます）');
     const items = sheet.querySelectorAll('.app-switcher-item');
-    expect(items).toHaveLength(16);
+    expect(items).toHaveLength(17);
     for (const item of items) {
       expect(item.target).toBe('_blank');
       expect(item.rel).toContain('noopener');
@@ -201,5 +207,35 @@ describe('mountAppSwitcher', () => {
     dispose = null;
     button.click();
     expect(document.querySelector('.app-switcher-sheet')).toBeNull();
+  });
+});
+
+describe('applyAppOrder / appLinksFor order', () => {
+  it('保存順が先に来て、順番に無いアプリは既定順で末尾に付く', () => {
+    const links = appLinksFor({ order: ['whiteboard', 'reader', 'blog'] });
+    expect(links.slice(0, 3).map((l) => l.name)).toEqual(['ホワイトボード', 'リーダー', 'ブログ']);
+    expect(links).toHaveLength(17);
+    expect(links[3].name).toBe('持ち物');
+  });
+  it('未知id・重複は無視し、未保存なら既定順', () => {
+    expect(applyAppOrder(APP_LINKS, ['nope', 'ai', 'ai']).map(appIdOf).slice(0, 2)).toEqual(['ai', 'blog']);
+    expect(appLinksFor({ order: null }).map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
+    expect(appLinksFor({ order: [] }).map((l) => l.name)).toEqual(APP_LINKS.map((l) => l.name));
+  });
+  it('シートは order 関数を読み、グリッドだけスクロールする', () => {
+    const button = document.createElement('button');
+    document.body.appendChild(button);
+    const dispose = mountAppSwitcher(button, {
+      currentPath: '/reader/',
+      order: () => ['whiteboard'],
+    });
+    button.click();
+    const items = [...document.querySelectorAll('.app-switcher-item')];
+    expect(items[0].textContent).toContain('ホワイトボード');
+    const style = document.getElementById('app-switcher-style').textContent;
+    expect(style).toContain('.app-switcher-grid{');
+    expect(style).toMatch(/\.app-switcher-grid\{[^}]*overflow-y:auto/);
+    expect(style).toMatch(/\.app-switcher-actions\{flex:none/);
+    dispose();
   });
 });

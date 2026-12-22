@@ -135,8 +135,12 @@ export function logEvents(sessionToken, events, opts) {
 // サーバー側の取り込みは変更時刻の新しい方を採る (LWW) ため冪等で、
 // postJson の再試行 (ネットワーク失敗・5xx で1回) はそのまま使う。
 // -> { ok, states, watermark, full }
-export function syncReadStates(sessionToken, { changes = [], since = '' } = {}, opts) {
-  return postJson({ action: 'sync_read_states', sessionToken, changes, since }, opts);
+export function syncReadStates(sessionToken, { changes = [], since = '', appSwitcherOrder = null } = {}, opts) {
+  const body = { action: 'sync_read_states', sessionToken, changes, since };
+  // アプリ並び順の未送信分は既読同期に相乗りして送る (応答の
+  // appSwitcherOrder がサーバー側の現在の値)。
+  if (appSwitcherOrder) body.appSwitcherOrder = appSwitcherOrder;
+  return postJson(body, opts);
 }
 
 // 共有リンク (マジックリンク) の発行 (オーナーセッションのみ)。

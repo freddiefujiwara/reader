@@ -15,6 +15,11 @@ import {
   saveReadSyncWatermark,
   seedReadSyncOutboxIfNeeded,
 } from './localDb.js';
+import {
+  applyServerAppOrder,
+  loadAppOrderState,
+  markAppOrderSynced,
+} from './appOrder.js';
 
 // サーバーが1回の pull で返す件数の目安 (reader-gas の
 // READ_SYNC_MAX_PULL と揃える)。同一受信時刻のまとまりを切らない
@@ -41,6 +46,7 @@ export function buildPushBatch(outbox, max = READ_SYNC_PUSH_MAX) {
 export function createReadSync({
   send,
   enabled,
+  onAppOrder = null,
   scheduleDelayMs = 10_000,
   setTimeoutFn = setTimeout,
   clearTimeoutFn = clearTimeout,
@@ -64,7 +70,13 @@ export function createReadSync({
         for (let round = 0; round < READ_SYNC_MAX_ROUNDS; round += 1) {
           const batch = buildPushBatch(await loadReadSyncOutbox());
           const since = await loadReadSyncWatermark();
-          const res = await send({ changes: batch, since });
+          // アプリ並び順の未送信分 (dirty) も同じリクエストで送る。
+          // 送るのは最初のラウンドだけ (応答で受理が分かる)。
+          const orderState = round === 0 ? await loadAppOrderState() : null;
+          const sentOrder = orderState?.dirty
+            ? { order: orderState.order, updated_at: orderState.updated_at }
+            : null;
+          const res = await send({ changes: batch, since, appSwitcherOrder: sentOrder });
           if (!res || res.ok !== true) throw new Error('read_sync_failed');
           // 送信できた分だけ outbox から落とす。送信中に積まれた
           // 新しい変更は updated_at が違うので残る (dropReadSyncChanges)。
@@ -78,6 +90,20 @@ export function createReadSync({
           await applyPulledReadStates(states, { full: round === 0 && !!res.full });
           const watermark = typeof res.watermark === 'string' ? res.watermark : '';
           if (watermark) await saveReadSyncWatermark(watermark);
+          // アプリ並び順: サーバー値が新しければ取り込み、送った分が
+          // 受理されていれば dirty を落とす。失敗しても既読同期の
+          // 成否には影響させない (dirty のまま次回に回る)。
+          if (round === 0) {
+            try {
+              let merged = null;
+              if (res.appSwitcherOrder) merged = await applyServerAppOrder(res.appSwitcherOrder);
+              if (sentOrder && res.appSwitcherOrder
+                && res.appSwitcherOrder.updated_at >= sentOrder.updated_at) {
+                merged = await markAppOrderSynced(sentOrder);
+              }
+              if (merged && typeof onAppOrder === 'function') onAppOrder(merged);
+            } catch { /* 次回の同期で送り直す */ }
+          }
           const outboxLeft = (await loadReadSyncOutbox()).length;
           const pullMayContinue = states.length >= READ_SYNC_PULL_PAGE_SIZE;
           if (!outboxLeft && !pullMayContinue) return { ok: true };

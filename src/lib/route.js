@@ -10,6 +10,7 @@
 //   /reader/admin/<ジャンル>        管理画面 (フィードタブ、ジャンル選択)
 //   /reader/admin/settings          管理画面 (全体設定タブ)
 //   /reader/admin/share             管理画面 (共有リンクタブ)
+//   /reader/admin/apps              管理画面 (アプリ並び替えタブ)
 // タイムラインの末尾には未読のみ表示を表す '/unread' を付けられる:
 //   /reader/<ジャンル>/unread
 //   /reader/<ジャンル>/<フィードID>/unread
@@ -34,6 +35,7 @@ export const UNREAD_SEGMENT = 'unread';
 const PLAYABLE_SEGMENT = 'playable';
 export const SETTINGS_SEGMENT = 'settings';
 export const SHARE_SEGMENT = 'share';
+export const APPS_SEGMENT = 'apps';
 
 // フィード ID の形 (feedHash.js が作る16桁の小文字16進文字列)。
 const FEED_ID_PATTERN = /^[0-9a-f]{16}$/;
@@ -80,11 +82,11 @@ export function parseRoute(segments, feeds) {
   if (list[0] === ADMIN_SEGMENT) {
     // 'settings' / 'share' はタブの印 (予約語としてジャンル名には
     // 扱わない)。タブのパスではジャンル選択は持たない。
-    if (list[1] === SETTINGS_SEGMENT || list[1] === SHARE_SEGMENT) {
+    if (list[1] === SETTINGS_SEGMENT || list[1] === SHARE_SEGMENT || list[1] === APPS_SEGMENT) {
       return {
         staging,
         view: 'feeds',
-        tab: list[1] === SETTINGS_SEGMENT ? 'settings' : 'share',
+        tab: list[1] === SETTINGS_SEGMENT ? 'settings' : list[1] === SHARE_SEGMENT ? 'share' : 'apps',
         category: '',
         feedId: '',
         unread: false,
@@ -153,6 +155,7 @@ export function buildRoutePath(route) {
     // 全体設定・共有リンクのタブはジャンルの代わりにタブの印を置く。
     if (route?.tab === 'settings') segments.push(SETTINGS_SEGMENT);
     else if (route?.tab === 'share') segments.push(SHARE_SEGMENT);
+    else if (route?.tab === 'apps') segments.push(APPS_SEGMENT);
     else if (category) segments.push(encodeURIComponent(category));
     return `/${segments.join('/')}`;
   }

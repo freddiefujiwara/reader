@@ -67,6 +67,7 @@ describe('parseRoute', () => {
   it('管理画面のタブ指定 (settings / share)', () => {
     expect(parseRoute(['admin', 'settings'])).toEqual({ staging: false, view: 'feeds', tab: 'settings', category: '', feedId: '', unread: false });
     expect(parseRoute(['admin', 'share'])).toEqual({ staging: false, view: 'feeds', tab: 'share', category: '', feedId: '', unread: false });
+    expect(parseRoute(['admin', 'apps'])).toEqual({ staging: false, view: 'feeds', tab: 'apps', category: '', feedId: '', unread: false });
     expect(parseRoute(['staging', 'admin', 'settings'])).toEqual({ staging: true, view: 'feeds', tab: 'settings', category: '', feedId: '', unread: false });
     expect(parseRoute(['staging', 'admin', 'share'])).toEqual({ staging: true, view: 'feeds', tab: 'share', category: '', feedId: '', unread: false });
     // タブの印はジャンル名として扱わない (feeds を渡しても実在チェックで落とさない)。
@@ -140,6 +141,7 @@ describe('buildRoutePath', () => {
   it('管理画面のタブはジャンルの代わりにタブの印が付く', () => {
     expect(buildRoutePath({ view: 'feeds', tab: 'settings', category: '', feedId: '' })).toBe('/reader/admin/settings');
     expect(buildRoutePath({ view: 'feeds', tab: 'share', category: '', feedId: '' })).toBe('/reader/admin/share');
+    expect(buildRoutePath({ view: 'feeds', tab: 'apps', category: '', feedId: '' })).toBe('/reader/admin/apps');
     // タブ指定があるときはジャンルがあってもパスには入れない。
     expect(buildRoutePath({ view: 'feeds', tab: 'settings', category: 'private', feedId: '' })).toBe('/reader/admin/settings');
     expect(buildRoutePath({ staging: true, view: 'feeds', tab: 'share', category: '', feedId: '' })).toBe('/reader/staging/admin/share');
