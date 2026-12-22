@@ -236,6 +236,10 @@ describe('applyAppOrder / appLinksFor order', () => {
     expect(style).toContain('.app-switcher-grid{');
     expect(style).toMatch(/\.app-switcher-grid\{[^}]*overflow-y:auto/);
     expect(style).toMatch(/\.app-switcher-actions\{flex:none/);
+    // 最大3段: 1段 = アイコン52px + 間隔6px + 名前1行 (11.5px * 1.35)。
+    // 段間18px×2と上下padding 2px×2を足し、小さい画面では88dvh上限を優先。
+    expect(style).toContain('--app-switcher-row:calc(var(--app-switcher-icon) + 6px + 11.5px * 1.35)');
+    expect(style).toMatch(/\.app-switcher-grid\{[^}]*max-height:min\(calc\(var\(--app-switcher-row\) \* 3 \+ var\(--app-switcher-row-gap\) \* 2 \+ 4px\),calc\(88dvh - 170px\)\)/);
     dispose();
   });
 });
