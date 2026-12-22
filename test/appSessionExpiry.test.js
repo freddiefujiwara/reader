@@ -29,6 +29,7 @@ vi.mock('../src/lib/api.js', () => ({
   exchangeShare: vi.fn(async () => ({ ok: true })),
   getShareLinkStatus: vi.fn(async () => ({ ok: true, active: false, expiresAt: null })),
   getFeedStats: vi.fn(async () => ({ ok: true, stats: {} })),
+  getFetchProxyToken: vi.fn(async () => ({ ok: true, token: '' })),
   issueShareLink: vi.fn(async () => ({ ok: true, token: 'dummy-share-token', expiresAt: '2026-12-16T05:47:00.000Z' })),
   listArticles: vi.fn(async () => ({ ok: true, feeds: FEEDS, articles: [] })),
   listFeeds: vi.fn(async () => ({ ok: true, feeds: FEEDS })),
@@ -39,6 +40,7 @@ vi.mock('../src/lib/api.js', () => ({
 }));
 
 vi.mock('../src/lib/feedFetch.js', () => ({
+  setFallbackProxyToken: vi.fn(),
   fetchAllFeeds: vi.fn(async () => []),
   fetchFeedXml: vi.fn(async () => ''),
   fetchOneFeed: vi.fn(async (feed) => ({ feed, ok: false, entries: [], error: new Error('not mocked') })),
@@ -50,7 +52,8 @@ vi.mock('../src/config.js', () => ({
 }));
 
 import App from '../src/App.vue';
-import { listArticles } from '../src/lib/api.js';
+import { getFetchProxyToken, listArticles } from '../src/lib/api.js';
+import { setFallbackProxyToken } from '../src/lib/feedFetch.js';
 
 const unauthorized = async () => {
   throw new Error('unauthorized');
@@ -142,5 +145,43 @@ describe('セッション失効時の遷移', () => {
     expect(errors).toEqual([]);
     expectExpiredToSignin();
     await settleApp();
+  });
+
+  it('トークン取得の応答前にログアウトしたら、応答後もトークンを保持しない', async () => {
+    let resolveToken;
+    getFetchProxyToken.mockImplementation(
+      () => new Promise((resolve) => { resolveToken = resolve; })
+    );
+    mountApp();
+    await flushUntil(() => !!findButton(el, 'ログアウト'));
+    findButton(el, 'ログアウト').click();
+    await flushUntil(() => signinShown());
+    setFallbackProxyToken.mockClear();
+    resolveToken({ ok: true, token: 'dummy-fallback-token' });
+    await settleApp();
+    expect(setFallbackProxyToken).not.toHaveBeenCalledWith('dummy-fallback-token');
+  });
+
+  it('トークン取得の応答前にセッション期限が切れたら、応答後もトークンを保持しない', async () => {
+    const start = Date.now();
+    localStorage.setItem(
+      'reader:session:v1',
+      JSON.stringify({ token: 'tok', role: 'owner', expiresAt: new Date(start + 1000).toISOString() })
+    );
+    let resolveToken;
+    getFetchProxyToken.mockImplementation(
+      () => new Promise((resolve) => { resolveToken = resolve; })
+    );
+    mountApp();
+    await flushUntil(() => !!findButton(el, 'ログアウト'));
+    const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(start + 2000);
+    try {
+      setFallbackProxyToken.mockClear();
+      resolveToken({ ok: true, token: 'dummy-fallback-token' });
+      await settleApp();
+      expect(setFallbackProxyToken).not.toHaveBeenCalledWith('dummy-fallback-token');
+    } finally {
+      nowSpy.mockRestore();
+    }
   });
 });

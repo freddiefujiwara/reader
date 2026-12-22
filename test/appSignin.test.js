@@ -17,6 +17,7 @@ vi.mock('../src/lib/api.js', () => ({
   exchangeShare: vi.fn(async () => ({ ok: true, sessionToken: 'tok', role: 'readonly', expiresAt: null })),
   getShareLinkStatus: vi.fn(async () => ({ ok: true, active: false, expiresAt: null })),
   getFeedStats: vi.fn(async () => ({ ok: true, stats: {} })),
+  getFetchProxyToken: vi.fn(async () => ({ ok: true, token: '' })),
   issueShareLink: vi.fn(async () => ({ ok: true, token: 'dummy-share-token', expiresAt: '2026-12-16T05:47:00.000Z' })),
   listArticles: vi.fn(async () => ({ ok: true, feeds: [], articles: [] })),
   listFeeds: vi.fn(async () => ({ ok: true, feeds: [] })),
@@ -27,6 +28,7 @@ vi.mock('../src/lib/api.js', () => ({
 }));
 
 vi.mock('../src/lib/feedFetch.js', () => ({
+  setFallbackProxyToken: vi.fn(),
   fetchAllFeeds: vi.fn(async () => []),
   fetchFeedXml: vi.fn(async () => ''),
   fetchOneFeed: vi.fn(async (feed) => ({ feed, ok: false, entries: [], error: new Error('not mocked') })),

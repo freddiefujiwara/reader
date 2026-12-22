@@ -166,3 +166,11 @@ export function revokeShareLink(sessionToken, opts) {
 export function getFeedStats(sessionToken, opts) {
   return postJson({ action: 'feed_stats', sessionToken }, opts);
 }
+
+// 予備プロキシ用トークンの取得 (オーナーセッションのみ)。
+// 公開ビルドへ埋め込まず、ログイン後に実行時取得する。
+// サーバー側で未設定なら token は空文字。
+// -> { ok, token }
+export function getFetchProxyToken(sessionToken, opts) {
+  return postJson({ action: 'fetch_proxy_token', sessionToken }, opts);
+}

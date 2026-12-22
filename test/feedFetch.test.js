@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { proxyUrl, fetchFeedXml, fetchOneFeed, fetchAllFeeds, planFetchOrder, fetchPlanForRecord, applyFetchOutcome, FETCH_MODE_REPROBE_MS, URL_FETCH_API_URL, URL_FETCH_TOKEN } from '../src/lib/feedFetch.js';
+import { proxyUrl, fetchFeedXml, fetchOneFeed, fetchAllFeeds, planFetchOrder, fetchPlanForRecord, applyFetchOutcome, FETCH_MODE_REPROBE_MS, URL_FETCH_API_URL, URL_FETCH_TOKEN, setFallbackProxyToken, getFallbackProxyToken } from '../src/lib/feedFetch.js';
 
 const XML = '<rss version="2.0"><channel><item><title>t1</title><link>https://example.com/1</link></item></channel></rss>';
 
@@ -44,6 +44,20 @@ describe('fetchFeedXml', () => {
     await expect(fetchFeedXml('https://example.com/f', { fetcher, fallbackToken: 'fallback-token' })).resolves.toBe(XML);
     expect(fetcher.mock.calls[1][0]).toContain('token=fallback-token');
     expect(fetcher.mock.calls[1][0]).toContain('&url=');
+  });
+  it('GASから取得して設定したトークンで予備プロキシへ落とす', async () => {
+    setFallbackProxyToken('delivered-token');
+    try {
+      expect(getFallbackProxyToken()).toBe('delivered-token');
+      const fetcher = vi.fn()
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ url: 'x', content: null, error: 'quota' }) })
+        .mockResolvedValueOnce({ ok: true, status: 200, json: async () => ({ ok: true, status: 200, content: XML }) });
+      await expect(fetchFeedXml('https://example.com/f', { fetcher })).resolves.toBe(XML);
+      expect(fetcher.mock.calls[1][0]).toContain('token=' + 'delivered-token');
+    } finally {
+      setFallbackProxyToken('');
+    }
+    expect(getFallbackProxyToken()).toBe('');
   });
   it('予備トークン未設定ならメイン側のエラーをそのまま投げる', async () => {
     const fetcher = vi.fn(async () => ({ ok: true, status: 200, json: async () => ({ url: 'x', content: null, error: 'quota' }) }));

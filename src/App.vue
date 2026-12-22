@@ -8,6 +8,7 @@ import {
   exchangeSession,
   exchangeShare,
   getFeedStats,
+  getFetchProxyToken,
   getShareLinkStatus,
   issueShareLink,
   listArticles,
@@ -103,7 +104,7 @@ import {
 } from './lib/localDb.js';
 import { normalizeFeedIds } from './lib/feedHash.js';
 import { buildRoutePath, parseRoute, routeSegmentsFromPathname } from './lib/route.js';
-import { fetchAllFeeds, fetchFeedXml, fetchOneFeed } from './lib/feedFetch.js';
+import { fetchAllFeeds, fetchFeedXml, fetchOneFeed, setFallbackProxyToken } from './lib/feedFetch.js';
 import { applyFetchOutcome, fetchPlanForRecord } from './lib/fetchMode.js';
 import { withTimeout, withTimeoutRetry } from './lib/retry.js';
 import { createScrollRestorer } from './lib/scrollRestore.js';
@@ -1054,8 +1055,29 @@ const BOOT_REFRESH_TIMEOUT_MS = 60000;
 
 // 起動時: まずローカルを即座に出し、その後で背景更新する。
 // ローカルが空の初回だけ、背景更新の完了まで読み込み表示を続ける。
+// 予備プロキシ用トークンは公開ビルドに入れず、オーナー
+// セッションで reader-gas から実行時に取得する。失敗しても
+// メイン側のみで取得できるため、画面は止めない。
+async function loadFallbackProxyToken() {
+  const s = session.value;
+  if (!s || s.role !== 'owner') return;
+  try {
+    const data = await getFetchProxyToken(s.token);
+    // 応答が遅れて、その間にログアウト・セッション切替が起きたら
+    // トークンをメモリへ戻さない (リクエスト時のセッションが
+    // 今も有効な場合だけ保持する)。
+    if (session.value !== s) return;
+    if (s.expiresAt) {
+      const exp = Date.parse(s.expiresAt);
+      if (!Number.isNaN(exp) && exp <= Date.now()) return;
+    }
+    setFallbackProxyToken(data.token || '');
+  } catch { /* フォールバック無しで続行 */ }
+}
+
 async function initTimeline() {
   loading.value = true;
+  void loadFallbackProxyToken();
   try {
     // ローカル読み直しが固まると (DB 接続の競合など) 読み込み表示の
     // まま止まるため、上限時間を設ける。タイムアウトしたら接続を
@@ -2999,6 +3021,7 @@ function recoverPlaybackOnForeground() {
 
 // セッションを破棄してサインイン画面へ戻る共通部分 (失効・ログアウト)。
 function detachSession() {
+  setFallbackProxyToken('');
   stopPlayer();
   clearSession();
   session.value = null;

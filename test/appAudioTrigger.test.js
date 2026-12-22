@@ -33,6 +33,7 @@ vi.mock('../src/lib/api.js', () => ({
   listFeeds: vi.fn(async () => ({ ok: true, feeds: [FEED] })),
   getShareLinkStatus: vi.fn(async () => ({ ok: true, active: false, expiresAt: null })),
   getFeedStats: vi.fn(async () => ({ ok: true, stats: {} })),
+  getFetchProxyToken: vi.fn(async () => ({ ok: true, token: '' })),
   issueShareLink: vi.fn(async () => ({ ok: true, token: 'dummy-share-token', expiresAt: '2026-12-16T05:47:00.000Z' })),
   revokeShareLink: vi.fn(async () => ({ ok: true })),
   logEvents: vi.fn(async () => ({ ok: true, saved: 0 })),
@@ -43,6 +44,7 @@ vi.mock('../src/lib/api.js', () => ({
 }));
 
 vi.mock('../src/lib/feedFetch.js', () => ({
+  setFallbackProxyToken: vi.fn(),
   fetchAllFeeds: vi.fn(async (feeds) => (feeds || []).map((feed) => ({
     feed, ok: true, unchanged: false, entries: [], complete: true, contentHash: 'h1', error: null,
   }))),
