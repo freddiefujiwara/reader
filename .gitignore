@@ -2,3 +2,4 @@ dist/
 dist-staging/
 node_modules/
 test-results/
+coverage/
