@@ -91,6 +91,32 @@ describe('appLinksFor overrides', () => {
       expect(links.find((l) => l.name === '在席').href).toBe('/presence/');
     }
   });
+  it('外部アプリは正しいホスト・非空の秘密パスがあるときだけ表示する', () => {
+    const overrides = { ha: 'https://ha.ze.gs/DUMMY_HA', tv: 'https://tv.ze.gs/DUMMY_TV' };
+    for (const staging of [false, true]) {
+      const links = appLinksFor({ overrides, staging, order: ['tv', 'ha'] });
+      expect(links.slice(0, 2).map((l) => l.href)).toEqual([overrides.tv, overrides.ha]);
+      expect(links.slice(0, 2).every((l) => l.iconHref.startsWith('data:image/svg+xml,'))).toBe(true);
+      expect(links).toHaveLength(19);
+    }
+    for (const ha of ['https://ha.ze.gs/', 'https://tv.ze.gs/DUMMY', 'http://ha.ze.gs/DUMMY', 'https://ha.ze.gs.evil.example/DUMMY', 'https://ha.ze.gs/DUMMY?x=1']) {
+      expect(appLinksFor({ overrides: { ha } }).find((l) => l.name === 'ha.ze.gs')).toBeUndefined();
+    }
+    expect(appLinksFor({ overrides: { tv: overrides.tv } }).find((l) => l.name === 'tv.ze.gs').href).toBe(overrides.tv);
+  });
+
+  it('外部アプリのリンクは新しいタブでリファラーなしで開く', () => {
+    const button = document.createElement('button');
+    document.body.appendChild(button);
+    const dispose = mountAppSwitcher(button, { overrides: { ha: 'https://ha.ze.gs/DUMMY' } });
+    button.click();
+    const link = [...document.querySelectorAll('.app-switcher-item')].find((a) => a.textContent === 'ha.ze.gs');
+    expect(link.href).toBe('https://ha.ze.gs/DUMMY');
+    expect(link.target).toBe('_blank');
+    expect(link.rel).toBe('noopener noreferrer');
+    dispose();
+  });
+
   it('シート表示時に overrides 関数が読まれる', () => {
     const button = document.createElement('button');
     document.body.appendChild(button);
