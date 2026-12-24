@@ -40,13 +40,34 @@ export const APP_LINKS = [
   { name: 'リーダー', path: '/reader/', icon: 'icon-192.png', initial: '読' },
 ];
 
+// Reader専用の外部アプリ。実URLは認証済みオーナー応答のみから渡し、
+// 未設定・不正な値なら一覧に出さない（裸のドメインは404になる）。
+const PRIVATE_APP_LINKS = [
+  { name: 'ha.ze.gs', path: '/ha/', initial: '家', privateHost: 'ha.ze.gs' },
+  { name: 'tv.ze.gs', path: '/tv/', initial: 'TV', privateHost: 'tv.ze.gs' },
+];
+
+function privateAppHref(app, overrides) {
+  const value = overrides?.[appIdOf(app)];
+  if (typeof value !== 'string') return '';
+  const href = value.trim();
+  const prefix = 'https://' + app.privateHost + '/';
+  return href.startsWith(prefix) && /^[A-Za-z0-9_-]+$/.test(href.slice(prefix.length)) ? href : '';
+}
+
+function privateAppIcon(initial) {
+  return 'data:image/svg+xml,' + encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 52 52"><rect width="52" height="52" rx="14" fill="#b23a1f"/><text x="26" y="32" text-anchor="middle" font-size="20" fill="white">' + initial + '</text></svg>'
+  );
+}
+
 // アプリの識別子はパスのスラッシュを除いたもの (overrides のキーと同型)。
 // 並び順の保存・同期ではこの id の配列を使う。
 export function appIdOf(app) {
   return String(app?.path || '').replace(/^\/+|\/+$/g, '');
 }
 
-export const DEFAULT_APP_ORDER = APP_LINKS.map(appIdOf);
+export const DEFAULT_APP_ORDER = [...APP_LINKS, ...PRIVATE_APP_LINKS].map(appIdOf);
 
 // 保存された並び順 (id 配列) をリンク一覧へ適用する純関数。
 // 未知 id・重複は無視し、順番に無いアプリ (新規追加分) は
@@ -80,7 +101,11 @@ export function isCurrentApp(pathname, appPath) {
 // 公開リポジトリへ入れないリンク用で、受け取った側はメモリ保持のみ。
 // キーはパスのスラッシュを除いたもの。https の値だけを通す。
 export function appLinksFor({ staging = false, currentPath = '', overrides = null, order = null } = {}) {
-  return applyAppOrder(APP_LINKS, order).map((app) => {
+  const available = [...APP_LINKS, ...PRIVATE_APP_LINKS.filter((app) => privateAppHref(app, overrides))];
+  return applyAppOrder(available, order).map((app) => {
+    if (app.privateHost) {
+      return { ...app, href: privateAppHref(app, overrides), iconHref: privateAppIcon(app.initial), current: false };
+    }
     const key = app.path.replace(/^\/+|\/+$/g, '');
     const override = overrides && typeof overrides === 'object' ? overrides[key] : '';
     const href = typeof override === 'string' && /^https:\/\/[^\s]+$/.test(override.trim())
@@ -213,7 +238,7 @@ export function mountAppSwitcher(buttonEl, options = {}) {
       a.className = `app-switcher-item${app.current ? ' is-current' : ''}`;
       a.href = app.href;
       a.target = '_blank';
-      a.rel = 'noopener';
+      a.rel = app.privateHost ? 'noopener noreferrer' : 'noopener';
       if (app.current) a.setAttribute('aria-current', 'page');
       const img = doc.createElement('img');
       img.className = 'app-switcher-icon';
